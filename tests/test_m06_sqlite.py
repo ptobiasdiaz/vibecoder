@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from vibecoder.agent_service import AgentService
 from vibecoder.errors import ConflictError
 from vibecoder.sqlite import (
     DatabaseKind, IncompatibleDatabaseError, SQLiteRepository, classify_database,
@@ -20,9 +21,9 @@ class SQLiteTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_initializes_schema_one_and_integrity(self):
+    def test_initializes_schema_two_and_integrity(self):
         db = SQLiteRepository(self.path)
-        self.assertEqual(db.schema_version, 1)
+        self.assertEqual(db.schema_version, 2)
         self.assertEqual(db.integrity_check(), ["ok"])
         db.close()
         self.assertEqual(classify_database(self.path), DatabaseKind.CURRENT)
@@ -54,15 +55,13 @@ class SQLiteTests(unittest.TestCase):
         db.execute("INSERT INTO github_repositories VALUES(?,?,?,?,?,?,?,?,?)", ("r2", 11, None, "owner", "two", "owner/two", "main", NOW, NOW))
         # Project display names may collide; canonical repository names disambiguate them.
         db.execute("INSERT INTO projects VALUES(?,?,?,?,?,?,?,?)", ("p2", "repo", "r2", "main", "abc", "ENABLED", NOW, NOW))
-        for aid, pid in (("a1", "p"), ("a2", "p2")):
-            db.execute("INSERT INTO agents VALUES(?,?,?,?,?,?,?,?,?)", (aid, pid, "main", "role", "ACTIVE", 1, None, NOW, NOW))
-            db.execute("INSERT INTO agent_revisions VALUES(?,?,?,?,?,?,?,?,?)", (aid+"r", aid, 1, "[]", "[]", "[]", "text", "hash", NOW))
+        agents = [AgentService(db).create_main(pid, actor="test") for pid in ("p", "p2")]
         with self.assertRaises(ConflictError):
-            db.execute("UPDATE agent_revisions SET instructions=? WHERE id=?", ("changed", "a1r"))
+            db.execute("UPDATE agent_definition_revisions SET role=? WHERE agent_id=?", ("changed", agents[0].id))
         # A provider session cannot cross the agent's project boundary.
         with self.assertRaises(ConflictError):
             db.execute("INSERT INTO provider_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                       ("s", "p2", "a1", "missing", None, "purpose", "hash", None,
+                       ("s", "p2", agents[0].id, "missing", None, "purpose", "hash", None,
                         "ACTIVE", "{}", NOW, NOW))
         db.close()
 

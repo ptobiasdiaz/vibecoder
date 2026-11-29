@@ -28,10 +28,19 @@ class ProjectStatus(StrEnum):
 
 
 class AgentStatus(StrEnum):
-    PROPOSED = "PROPOSED"
     ACTIVE = "ACTIVE"
-    SUSPENDED = "SUSPENDED"
-    RETIRED = "RETIRED"
+    ARCHIVED = "ARCHIVED"
+
+
+class AgentKind(StrEnum):
+    MAIN = "MAIN"
+    SPECIALIST = "SPECIALIST"
+
+
+class AgentOriginKind(StrEnum):
+    PROJECT_REGISTRATION = "PROJECT_REGISTRATION"
+    APPROVED_PLAN = "APPROVED_PLAN"
+    INTERNAL = "INTERNAL"
 
 
 class WorkerStatus(StrEnum):
@@ -259,7 +268,13 @@ class Worker:
 
 
 @dataclass(frozen=True)
-class Agent:
+class AgentExecutionProfile:
+    """Temporary worker-selection input, not an agent identity authority.
+
+    M07.3 will replace this profile when worker selection becomes independent
+    from native-session placement.  It deliberately carries no official agent
+    definition.
+    """
     id: str
     project_id: str
     name: str
@@ -276,6 +291,78 @@ class Agent:
             _required(value, name)
         if self.instruction_revision < 1:
             raise ValidationError("instruction_revision debe ser positiva")
+
+
+@dataclass(frozen=True)
+class Agent:
+    id: str
+    project_id: str
+    identifier: str
+    kind: AgentKind
+    status: AgentStatus
+    instruction_path: str
+    current_revision: int
+    created_at: str
+    updated_at: str
+    origin_kind: AgentOriginKind
+    origin: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for value, name in ((self.id, "id"), (self.project_id, "project_id"),
+                            (self.identifier, "identifier"),
+                            (self.instruction_path, "instruction_path"),
+                            (self.created_at, "created_at"),
+                            (self.updated_at, "updated_at")):
+            _required(value, name)
+        if self.current_revision < 1:
+            raise ValidationError("current_revision debe ser positiva")
+        if (self.kind is AgentKind.MAIN) != (self.identifier == "main"):
+            raise ValidationError("la condición de agente principal no es consistente")
+        if self.kind is AgentKind.MAIN and self.status is not AgentStatus.ACTIVE:
+            raise ValidationError("main debe permanecer ACTIVE")
+        object.__setattr__(self, "origin", _mapping(self.origin))
+
+
+@dataclass(frozen=True)
+class AgentDefinitionRevision:
+    id: str
+    agent_id: str
+    revision: int
+    name: str
+    role: str
+    responsibilities: tuple[str, ...]
+    exclusions: tuple[str, ...]
+    instruction_path: str
+    provenance: Mapping[str, Any]
+    created_at: str
+
+    def __post_init__(self) -> None:
+        for value, name in ((self.id, "id"), (self.agent_id, "agent_id"),
+                            (self.name, "name"), (self.role, "role"),
+                            (self.instruction_path, "instruction_path"),
+                            (self.created_at, "created_at")):
+            _required(value, name)
+        if self.revision < 1:
+            raise ValidationError("revision debe ser positiva")
+        object.__setattr__(self, "provenance", _mapping(self.provenance))
+
+
+@dataclass(frozen=True)
+class AgentLifecycleEvent:
+    id: str
+    agent_id: str
+    operation: str
+    from_status: AgentStatus | None
+    to_status: AgentStatus
+    provenance: Mapping[str, Any]
+    created_at: str
+
+    def __post_init__(self) -> None:
+        for value, name in ((self.id, "id"), (self.agent_id, "agent_id"),
+                            (self.operation, "operation"),
+                            (self.created_at, "created_at")):
+            _required(value, name)
+        object.__setattr__(self, "provenance", _mapping(self.provenance))
 
 
 @dataclass(frozen=True)

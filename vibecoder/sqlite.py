@@ -1,4 +1,4 @@
-"""SQLite schema-v1 adapter for the incompatible vibecoder 0.0.1 line."""
+"""SQLite adapter for the clean vibecoder 0.0.2 development schema."""
 from __future__ import annotations
 import contextlib
 import sqlite3
@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 from .errors import ConflictError, NotFoundError, ValidationError
 
-SCHEMA_VERSION = 1
-PRODUCT_LINE = "vibecoder-0.0.1"
-SCHEMA_FILE = Path(__file__).with_name("migrations") / "0001_schema.sql"
+SCHEMA_VERSION = 2
+PRODUCT_LINE = "vibecoder-0.0.2"
+SCHEMA_FILE = Path(__file__).with_name("migrations") / "0002_schema.sql"
 
 class DatabaseKind(StrEnum):
     NEW = "NEW"
@@ -54,7 +54,7 @@ class SQLiteRepository:
             raise IncompatibleDatabaseError(kind, "base de datos no inicializada")
         if kind not in {DatabaseKind.NEW, DatabaseKind.CURRENT}:
             messages = {
-                DatabaseKind.LEGACY_0_4: "base de vibecoder 0.4.0 rechazada; M06 no admite migración",
+                DatabaseKind.LEGACY_0_4: "base de vibecoder 0.4.0 rechazada",
                 DatabaseKind.UNKNOWN: "esquema SQLite desconocido",
                 DatabaseKind.CORRUPT: "base SQLite corrupta",
             }
@@ -72,15 +72,14 @@ class SQLiteRepository:
             except Exception:
                 self.connection.close()
                 raise
-        # M06.11 extends schema v1 in place.  Existing 0.0.1 workers must keep
-        # their former manual semantics; newly created workers explicitly set
-        # their policy in WorkerService.
+        # Keep optional M06-era operational tables idempotent for test fixtures
+        # and interrupted initialization.  Schema v2 is clean and performs no
+        # migration or backfill from 0.0.1.
         with self.transaction():
             self.connection.execute("CREATE TABLE IF NOT EXISTS worker_approval_policies (worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE, policy TEXT NOT NULL CHECK(policy IN ('autonomous','manual')), updated_at TEXT NOT NULL)")
             self.connection.execute("INSERT OR IGNORE INTO worker_approval_policies(worker_id,policy,updated_at) SELECT id,'manual',updated_at FROM workers")
-            # M06.13 keeps immutable provider attempts separate from the
-            # logical plan/task operation.  This is an additive schema-v1
-            # extension so an installed 0.0.1 database upgrades in place.
+            # Provider attempts remain separate from logical plan/task
+            # operations; this table is part of the clean v2 initialization.
             self.connection.execute("""CREATE TABLE IF NOT EXISTS workflow_attempts (
                 id TEXT PRIMARY KEY,
                 operation_kind TEXT NOT NULL CHECK(operation_kind IN ('PLAN','TASK')),

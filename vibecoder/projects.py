@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .agent_service import AgentService
 from .errors import ConflictError, NotFoundError, OperationError
 from .github_identity import GitHubFailureCategory, GitHubVerificationError, utc_now
 from .git_local import parse_github_remote
@@ -155,10 +156,12 @@ class GitWorkspacePreparer:
 
 class ProjectService:
     def __init__(self, repository: SQLiteRepository, identity: Any, api_factory: Callable[[], GitHubProjectAPI],
-                 workspace_root: Path, workspace_preparer: WorkspacePreparer | None = None):
+                 workspace_root: Path, workspace_preparer: WorkspacePreparer | None = None,
+                 agent_service: AgentService | None = None):
         self.repository, self.identity, self.api_factory = repository, identity, api_factory
         self.workspace_root = workspace_root.expanduser().absolute()
         self.workspace_preparer = workspace_preparer or GitWorkspacePreparer()
+        self.agents = agent_service or AgentService(repository)
 
     def register(self, observation: Mapping[str, Any], *, branch: str | None,
                  ignore_dirty: bool, actor: str) -> dict[str, Any]:
@@ -192,6 +195,7 @@ class ProjectService:
         if existing:
             if existing["base_branch"] != selected:
                 raise ConflictError("el repositorio ya está registrado con otra rama base")
+            self.agents.get_main(str(existing["id"]))
             return {**self.get(str(existing["id"])), "changed": False}
         op = self.repository.query_one("SELECT * FROM project_registration_operations WHERE idempotency_key=?", (key,))
         op_id = str(op["id"]) if op else str(uuid.uuid4())
@@ -220,6 +224,7 @@ class ProjectService:
                      remote.canonical_name, remote.default_branch, now, now))
                 self.repository.execute("INSERT INTO projects VALUES(?,?,?,?,?,?,?,?)",
                     (project_id, remote.name, repo_id, selected, remote_sha, "ENABLED", now, now))
+                self.agents.create_main(project_id, actor=actor, correlation_id=op_id)
                 self.repository.execute("INSERT INTO project_authorized_users VALUES(?,?,?,?,?)",
                     (project_id, identity["github_user_id"], identity["login"], now, "GLOBAL_GITHUB_IDENTITY"))
                 self.repository.execute("INSERT INTO workspaces VALUES(?,?,?,?,?,?,?,?,?)",

@@ -5,6 +5,8 @@ import unittest
 import subprocess
 from pathlib import Path
 
+from vibecoder.agent_service import AgentService
+from vibecoder.domain import AgentOriginKind
 from vibecoder.maintenance_v1 import MaintenanceService
 from vibecoder.scheduler_v1 import PersistentScheduler
 from vibecoder.sqlite import SQLiteRepository
@@ -60,6 +62,10 @@ class M06WorkflowTests(unittest.TestCase):
         self.repo.execute("INSERT INTO github_identity VALUES(1,7,'owner','secret','ONLINE',?,?,'{}',0,NULL)",(now,now))
         self.repo.execute("INSERT INTO github_repositories VALUES('repo',1,NULL,'owner','demo','owner/demo','main',?,?)",(now,now))
         self.repo.execute("INSERT INTO projects VALUES('project','demo','repo','main',?,'ENABLED',?,?)",("a"*40,now,now))
+        agents=AgentService(self.repo);agents.create_main("project",actor="test",correlation_id="workflow-fixture")
+        agents.create_specialist("project","implementer",name="Implementer",role="Implementación",
+            responsibilities=("Implementar tareas aprobadas.",),exclusions=(),
+            origin_kind=AgentOriginKind.INTERNAL,provenance={"actor":"test","operation":"fixture"})
         self.repo.execute("INSERT INTO project_authorized_users VALUES('project',7,'owner',?,NULL)",(now,))
         self.api=API();self.service=OfflineWorkflow(self.repo,Identity(),Workers(self.repo),lambda:self.api)
     def tearDown(self): self.repo.close();self.temp.cleanup()
@@ -215,7 +221,7 @@ class M06WorkflowTests(unittest.TestCase):
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])
-        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],1)
+        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],2)
         self.repo.execute("INSERT INTO audit_events VALUES('after','test','test','test',NULL,'SUCCEEDED','{}',?)",(now,))
         restored=service.restore(created["id"],"test");self.assertTrue(restored["recovery_barrier"])
         self.assertIsNone(self.repo.query_one("SELECT 1 FROM audit_events WHERE id='after'"))

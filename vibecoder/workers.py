@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
-from .domain import (Agent, AgentStatus, ExecutionOutcome, ExecutionState,
+from .domain import (AgentExecutionProfile, ExecutionOutcome, ExecutionState,
                      PluginCapability, ProviderExecution, ProviderSession,
                      ProviderSessionStatus, Worker, WorkerStatus)
 from .errors import ConflictError, InvalidTransition, NotFoundError, OperationError
@@ -271,7 +271,7 @@ class WorkerService:
         self._probe_record(item["id"], self.get(item["id"])["status"], capabilities, None)
         return self.get(item["id"])
 
-    def select(self, agent: Agent, sessions: tuple[ProviderSession, ...] = (),
+    def select(self, agent: AgentExecutionProfile, sessions: tuple[ProviderSession, ...] = (),
                previous_execution: ProviderExecution | None = None) -> WorkerSelection:
         return select_worker(agent, [self._domain(x) for x in self.list()], sessions=sessions,
                              previous_execution=previous_execution)

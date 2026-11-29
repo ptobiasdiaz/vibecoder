@@ -9,8 +9,9 @@ from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
+from vibecoder.agent_service import AgentService
 from vibecoder.control_service import AuthorizationError, ControlService, LocalAuthorizer, PeerIdentity
-from vibecoder.domain import (Agent, AgentStatus, ExecutionOutcome, PluginCapability,
+from vibecoder.domain import (AgentExecutionProfile, AgentStatus, ExecutionOutcome, PluginCapability,
                               WorkerStatus)
 from vibecoder.errors import ConflictError, OperationError
 from vibecoder.plugin_registry import PluginRegistry
@@ -47,8 +48,7 @@ class PluginWorkerTests(unittest.TestCase):
             ("r", 1, None, "o", "p", "o/p", "main", NOW, NOW))
         self.db.execute("INSERT INTO projects VALUES(?,?,?,?,?,?,?,?)",
             ("p", "p", "r", "main", "a" * 40, "ENABLED", NOW, NOW))
-        self.db.execute("INSERT INTO agents VALUES(?,?,?,?,?,?,?,?,?)",
-            ("a", "p", "main", "main", "ACTIVE", 1, None, NOW, NOW))
+        return AgentService(self.db).create_main("p", actor="test", correlation_id="worker-fixture")
 
     def test_declarative_discovery_does_not_import_runtime_and_codex_pending(self):
         listed = self.plugins.list()
@@ -107,17 +107,17 @@ class PluginWorkerTests(unittest.TestCase):
 
     def test_selection_uses_persisted_ready_workers(self):
         first = self.add("z"); second = self.add("a")
-        agent = Agent("agent", "project", "main", "role", (),
+        agent = AgentExecutionProfile("agent", "project", "main", "role", (),
             frozenset({PluginCapability.STRUCTURED_OUTPUT}), (), 1, AgentStatus.ACTIVE)
         self.assertEqual(self.workers.select(agent).worker.name, "a")
-        pinned = Agent(**{**agent.__dict__, "pinned_worker_id": first["id"]})
+        pinned = AgentExecutionProfile(**{**agent.__dict__, "pinned_worker_id": first["id"]})
         self.assertEqual(self.workers.select(pinned).worker.id, first["id"])
         self.workers.disable(first["id"], "test")
         with self.assertRaises(ConflictError): self.workers.select(pinned)
 
     def test_sessions_execution_idempotency_unknown_reconciliation_and_cancel(self):
-        worker = self.add(); self.seed_project_agent()
-        session = self.workers.create_session("p", "a", "implementation", "hash", worker["id"])
+        worker = self.add(); agent = self.seed_project_agent()
+        session = self.workers.create_session("p", agent.id, "implementation", "hash", worker["id"])
         self.assertEqual(session["status"], "ACTIVE"); self.assertTrue(session["provider_reference"].startswith("fake-session-"))
         self.assertTrue(json.loads(self.workers.continue_session(session["id"])["continuity_json"])["continued"])
         success = self.workers.execute(session["id"], "key-success", "hello")
@@ -139,8 +139,8 @@ class PluginWorkerTests(unittest.TestCase):
         self.assertEqual(self.workers.cancel(unsupported["id"], mode="unsupported")["outcome"], "UNSUPPORTED")
 
     def test_human_approval_wait_does_not_consume_execution_timeout(self):
-        worker = self.add(); self.seed_project_agent()
-        session = self.workers.create_session("p", "a", "implementation", "hash", worker["id"])
+        worker = self.add(); agent = self.seed_project_agent()
+        session = self.workers.create_session("p", agent.id, "implementation", "hash", worker["id"])
         original = self.workers.launcher.invoke
         captured = {}
         def invoke(spec, request):
@@ -156,8 +156,8 @@ class PluginWorkerTests(unittest.TestCase):
         self.assertGreaterEqual(captured["spec_timeout"], 930)
 
     def test_confirmed_prelaunch_rejection_is_failed_not_unknown(self):
-        worker = self.add(); self.seed_project_agent()
-        session = self.workers.create_session("p", "a", "implementation", "hash", worker["id"])
+        worker = self.add(); agent = self.seed_project_agent()
+        session = self.workers.create_session("p", agent.id, "implementation", "hash", worker["id"])
         def reject(_spec, request):
             if request["operation"] == "execute":
                 raise OperationError("rejected", details={"category": "PRELAUNCH_REJECTED"})
@@ -168,8 +168,8 @@ class PluginWorkerTests(unittest.TestCase):
         self.assertEqual(result["error_category"], "PRELAUNCH_REJECTED")
 
     def test_restart_turns_running_into_unknown_without_retry(self):
-        worker = self.add(); self.seed_project_agent()
-        session = self.workers.create_session("p", "a", "x", "h", worker["id"])
+        worker = self.add(); agent = self.seed_project_agent()
+        session = self.workers.create_session("p", agent.id, "x", "h", worker["id"])
         execution_id = str(uuid.uuid4())
         self.db.execute("INSERT INTO provider_executions VALUES(?,?,?,?,'RUNNING',NULL,'opaque',NULL,'{}','{}',?,?)",
             (execution_id, session["id"], worker["id"], "interrupted", NOW, NOW))
@@ -182,8 +182,8 @@ class PluginWorkerTests(unittest.TestCase):
         self.assertEqual(self.db.query_one("SELECT active_executions FROM workers WHERE id=?", (worker["id"],))["active_executions"], 0)
 
     def test_late_runtime_result_does_not_overwrite_recovered_unknown(self):
-        worker = self.add(); self.seed_project_agent()
-        session = self.workers.create_session("p", "a", "x", "h", worker["id"])
+        worker = self.add(); agent = self.seed_project_agent()
+        session = self.workers.create_session("p", agent.id, "x", "h", worker["id"])
         original = self.workers.launcher.invoke
 
         def recovered_result(spec, request):
@@ -201,7 +201,7 @@ class PluginWorkerTests(unittest.TestCase):
         self.assertEqual(self.db.query_one("SELECT active_executions FROM workers WHERE id=?", (worker["id"],))["active_executions"], 0)
 
     def test_worker_cannot_receive_workspace_from_another_project(self):
-        worker = self.add(); self.seed_project_agent()
+        worker = self.add(); agent = self.seed_project_agent()
         self.db.execute("INSERT INTO github_repositories VALUES(?,?,?,?,?,?,?,?,?)",
             ("r2", 2, None, "o", "q", "o/q", "main", NOW, NOW))
         self.db.execute("INSERT INTO projects VALUES(?,?,?,?,?,?,?,?)",
@@ -210,7 +210,7 @@ class PluginWorkerTests(unittest.TestCase):
         self.db.execute("INSERT INTO workspaces VALUES(?,?,?,?,?,?,?,?,?)",
             ("wq", "q", "TASK", str(path), "main", "b" * 40, "READY", NOW, NOW))
         with self.assertRaises(ConflictError):
-            self.workers.create_session("p", "a", "x", "h", worker["id"], "wq")
+            self.workers.create_session("p", agent.id, "x", "h", worker["id"], "wq")
 
     def test_control_operations_authorization_and_ready_state(self):
         control = ControlService(self.db, LocalAuthorizer(9), plugins=self.plugins, workers=self.workers)

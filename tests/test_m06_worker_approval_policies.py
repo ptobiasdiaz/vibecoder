@@ -50,7 +50,7 @@ class WorkerApprovalPolicyTests(unittest.TestCase):
                 ("w", "existing", "fake", "1.0.0", "READY", "{}", "/tmp/w", 1, 0, NOW, None, NOW, NOW))
             db.execute("DROP TABLE worker_approval_policies"); db.close()
             reopened = SQLiteRepository(path)
-            self.assertEqual(reopened.schema_version, 1)
+            self.assertEqual(reopened.schema_version, 2)
             self.assertEqual(reopened.query_one("SELECT policy FROM worker_approval_policies WHERE worker_id='w'")["policy"], "manual")
             reopened.close()
 

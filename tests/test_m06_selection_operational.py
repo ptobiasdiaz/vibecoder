@@ -1,7 +1,7 @@
 import unittest
 
 from vibecoder.domain import (
-    Agent, AgentStatus, ExecutionCapacity, ExecutionOutcome, ExecutionState,
+    AgentExecutionProfile, AgentStatus, ExecutionCapacity, ExecutionOutcome, ExecutionState,
     GitHubConnectivity, PluginCapability, ProviderExecution, ProviderSession,
     ProviderSessionStatus, PublicReadiness, Worker, WorkerStatus,
 )
@@ -17,7 +17,7 @@ def worker(identifier, *, status=WorkerStatus.READY, active=0, limit=2, capabili
 
 class SelectionTests(unittest.TestCase):
     def setUp(self):
-        self.agent = Agent("a", "p", "main", "coord", (),
+        self.agent = AgentExecutionProfile("a", "p", "main", "coord", (),
                            frozenset({PluginCapability.STRUCTURED_OUTPUT}), (), 1, AgentStatus.ACTIVE)
 
     def test_selection_is_deterministic(self):
@@ -34,7 +34,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selected.continued_session, session)
 
     def test_pinned_unavailable_is_not_substituted(self):
-        agent = Agent(**{**self.agent.__dict__, "pinned_worker_id": "x"})
+        agent = AgentExecutionProfile(**{**self.agent.__dict__, "pinned_worker_id": "x"})
         with self.assertRaises(ConflictError):
             select_worker(agent, [worker("x", status=WorkerStatus.UNAVAILABLE,
                                          capabilities=(PluginCapability.STRUCTURED_OUTPUT,)),

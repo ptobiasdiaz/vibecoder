@@ -6,6 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
+from vibecoder.agent_service import AgentService
 from vibecoder.approvals import RuntimeApprovalService
 from vibecoder.codex_plugin_runtime import CodexApprovalBridge
 from vibecoder.errors import ConflictError, ValidationError
@@ -23,8 +24,9 @@ class ApprovalTests(unittest.TestCase):
         self.db.execute("INSERT INTO worker_runtime_identities VALUES(?,?,?,?)", ("w", "vibecoder-w-aaaaaaaaaaaa", "TEST", NOW))
         self.db.execute("INSERT INTO github_repositories VALUES(?,?,?,?,?,?,?,?,?)", ("r", 1, None, "o", "p", "o/p", "main", NOW, NOW))
         self.db.execute("INSERT INTO projects VALUES(?,?,?,?,?,?,?,?)", ("p", "p", "r", "main", "a" * 40, "DISABLED", NOW, NOW))
-        self.db.execute("INSERT INTO agents VALUES(?,?,?,?,?,?,?,?,?)", ("a", "p", "main", "main", "ACTIVE", 1, None, NOW, NOW))
-        self.db.execute("INSERT INTO provider_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", ("s", "p", "a", "w", None, "test", "ctx", "provider", "ACTIVE", "{}", NOW, NOW))
+        AgentService(self.db).create_main("p", actor="test", correlation_id="approval-fixture")
+        agent = AgentService(self.db).get_main("p")
+        self.db.execute("INSERT INTO provider_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", ("s", "p", agent.id, "w", None, "test", "ctx", "provider", "ACTIVE", "{}", NOW, NOW))
         self.db.execute("INSERT INTO provider_executions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", ("e", "s", "w", "key", "RUNNING", None, None, None, "{}", "{}", NOW, NOW))
         self.service = RuntimeApprovalService(self.db)
 

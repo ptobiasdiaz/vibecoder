@@ -1,7 +1,7 @@
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=1), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.1'));
-INSERT INTO schema_metadata VALUES (1, 1, 'vibecoder-0.0.1');
+CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=2), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
+INSERT INTO schema_metadata VALUES (1, 2, 'vibecoder-0.0.2');
 CREATE TABLE installation (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE github_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), github_user_id INTEGER NOT NULL CHECK(github_user_id>0), login TEXT NOT NULL, credential_ref TEXT NOT NULL REFERENCES secret_metadata(id), status TEXT NOT NULL CHECK(status IN ('ONLINE','OFFLINE','AUTH_FAILED')), configured_at TEXT NOT NULL, checked_at TEXT NOT NULL, diagnosis_json TEXT NOT NULL DEFAULT '{}', consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures>=0), next_check_at TEXT);
 CREATE TABLE secret_metadata (id TEXT PRIMARY KEY, kind TEXT NOT NULL, storage_ref TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -26,11 +26,54 @@ CREATE TABLE worker_runtime_identities (worker_id TEXT PRIMARY KEY REFERENCES wo
 CREATE TABLE worker_registration_operations (id TEXT PRIMARY KEY, worker_id TEXT REFERENCES workers(id), operation_key TEXT NOT NULL UNIQUE, phase TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCEEDED','FAILED')), error_category TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE worker_authentication_operations (id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES workers(id), status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCEEDED','FAILED','CANCELLED','INTERRUPTED')), public_json TEXT NOT NULL DEFAULT '{}', error_category TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 
-CREATE TABLE agents (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL COLLATE NOCASE, role TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('PROPOSED','ACTIVE','SUSPENDED','RETIRED')), active_revision INTEGER NOT NULL CHECK(active_revision>0), pinned_worker_id TEXT REFERENCES workers(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(project_id,name), UNIQUE(id,project_id));
-CREATE TABLE agent_revisions (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id), revision INTEGER NOT NULL CHECK(revision>0), responsibilities_json TEXT NOT NULL, capabilities_json TEXT NOT NULL, restrictions_json TEXT NOT NULL, instructions TEXT NOT NULL, instructions_hash TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(agent_id,revision));
-CREATE TRIGGER immutable_agent_revisions_update BEFORE UPDATE ON agent_revisions BEGIN SELECT RAISE(ABORT,'agent revisions are immutable'); END;
-CREATE TRIGGER immutable_agent_revisions_delete BEFORE DELETE ON agent_revisions BEGIN SELECT RAISE(ABORT,'agent revisions are immutable'); END;
-CREATE TABLE agent_worker_bindings (agent_id TEXT PRIMARY KEY REFERENCES agents(id), worker_id TEXT NOT NULL REFERENCES workers(id), bound_at TEXT NOT NULL, bound_by TEXT NOT NULL);
+CREATE TABLE agents (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    identifier TEXT NOT NULL COLLATE BINARY,
+    kind TEXT NOT NULL CHECK(kind IN ('MAIN','SPECIALIST')),
+    status TEXT NOT NULL CHECK(status IN ('ACTIVE','ARCHIVED')),
+    instruction_path TEXT NOT NULL,
+    current_revision INTEGER NOT NULL CHECK(current_revision>0),
+    origin_kind TEXT NOT NULL CHECK(origin_kind IN ('PROJECT_REGISTRATION','APPROVED_PLAN','INTERNAL')),
+    origin_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id,identifier),
+    UNIQUE(id,project_id),
+    CHECK((kind='MAIN')=(identifier='main')),
+    CHECK(kind<>'MAIN' OR status='ACTIVE'),
+    FOREIGN KEY(id,current_revision) REFERENCES agent_definition_revisions(agent_id,revision) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE UNIQUE INDEX one_main_agent_per_project ON agents(project_id) WHERE kind='MAIN';
+CREATE TABLE agent_definition_revisions (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    revision INTEGER NOT NULL CHECK(revision>0),
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    responsibilities_json TEXT NOT NULL,
+    exclusions_json TEXT NOT NULL,
+    instruction_path TEXT NOT NULL,
+    provenance_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(agent_id,revision)
+);
+CREATE TRIGGER immutable_agent_definition_update BEFORE UPDATE ON agent_definition_revisions BEGIN SELECT RAISE(ABORT,'agent definition revisions are immutable'); END;
+CREATE TRIGGER immutable_agent_definition_delete BEFORE DELETE ON agent_definition_revisions BEGIN SELECT RAISE(ABORT,'agent definition revisions are immutable'); END;
+CREATE TRIGGER immutable_agent_identity BEFORE UPDATE OF id,project_id,identifier,kind,instruction_path,origin_kind,origin_json,created_at ON agents BEGIN SELECT RAISE(ABORT,'agent identity is immutable'); END;
+CREATE TRIGGER preserve_main_agent BEFORE DELETE ON agents WHEN OLD.kind='MAIN' BEGIN SELECT RAISE(ABORT,'main agent cannot be deleted'); END;
+CREATE TRIGGER preserve_agent_history BEFORE DELETE ON agents WHEN OLD.kind='SPECIALIST' BEGIN SELECT RAISE(ABORT,'agents must be archived, not deleted'); END;
+CREATE TABLE agent_lifecycle_events (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    operation TEXT NOT NULL CHECK(operation IN ('CREATE','ARCHIVE','REACTIVATE')),
+    from_status TEXT CHECK(from_status IN ('ACTIVE','ARCHIVED')),
+    to_status TEXT NOT NULL CHECK(to_status IN ('ACTIVE','ARCHIVED')),
+    provenance_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TRIGGER immutable_agent_lifecycle_update BEFORE UPDATE ON agent_lifecycle_events BEGIN SELECT RAISE(ABORT,'agent lifecycle events are immutable'); END;
+CREATE TRIGGER immutable_agent_lifecycle_delete BEFORE DELETE ON agent_lifecycle_events BEGIN SELECT RAISE(ABORT,'agent lifecycle events are immutable'); END;
 CREATE TABLE provider_sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), agent_id TEXT NOT NULL, worker_id TEXT NOT NULL REFERENCES workers(id), workspace_id TEXT REFERENCES workspaces(id), purpose TEXT NOT NULL, context_hash TEXT NOT NULL, provider_reference TEXT, status TEXT NOT NULL, continuity_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(id,worker_id), FOREIGN KEY(agent_id,project_id) REFERENCES agents(id,project_id));
 CREATE TABLE provider_executions (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, worker_id TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, state TEXT NOT NULL CHECK(state IN ('PENDING','RUNNING','RECONCILING','FINISHED')), outcome TEXT CHECK(outcome IN ('SUCCEEDED','FAILED','UNKNOWN','CANCELLED','WAITING_AUTH','WAITING_QUOTA','UNSUPPORTED')), provider_reference TEXT, error_category TEXT, result_json TEXT NOT NULL DEFAULT '{}', reconciliation_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, CHECK((state='FINISHED')=(outcome IS NOT NULL)), FOREIGN KEY(session_id,worker_id) REFERENCES provider_sessions(id,worker_id));
 CREATE TABLE runtime_approval_requests (id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES workers(id), session_id TEXT NOT NULL REFERENCES provider_sessions(id), execution_id TEXT NOT NULL REFERENCES provider_executions(id), provider_request_ref TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('COMMAND','FILE_CHANGE','PERMISSIONS')), summary TEXT NOT NULL, details_json TEXT NOT NULL, allowed_decisions_json TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('PENDING','DECISION_RECORDED','DELIVERING','APPROVED','DENIED','EXPIRED','UNKNOWN')), decision TEXT CHECK(decision IN ('APPROVE','DENY')), actor TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, decided_at TEXT, delivered_at TEXT, resolved_at TEXT, diagnostic TEXT, UNIQUE(worker_id,execution_id,provider_request_ref));

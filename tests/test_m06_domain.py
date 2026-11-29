@@ -1,7 +1,7 @@
 import unittest
 
 from vibecoder.domain import (
-    Agent, AgentStatus, AuthenticationMethod, ExecutionOutcome, ExecutionState,
+    AgentExecutionProfile, AgentStatus, AuthenticationMethod, ExecutionOutcome, ExecutionState,
     PluginCapability, PluginDescriptor, Project, ProjectAuthorization,
     ProjectStatus, ProviderExecution, ProviderSession, ProviderSessionStatus,
     Worker, WorkerStatus, worker_transition_allowed,
@@ -17,8 +17,8 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(auth.project_id, project.id)
 
     def test_agents_are_scoped_to_project_and_need_no_worker(self):
-        left = Agent("a1", "p1", "main", "coordinator", (), frozenset(), (), 1, AgentStatus.ACTIVE)
-        right = Agent("a2", "p2", "main", "coordinator", (), frozenset(), (), 1, AgentStatus.ACTIVE)
+        left = AgentExecutionProfile("a1", "p1", "main", "coordinator", (), frozenset(), (), 1, AgentStatus.ACTIVE)
+        right = AgentExecutionProfile("a2", "p2", "main", "coordinator", (), frozenset(), (), 1, AgentStatus.ACTIVE)
         self.assertEqual(left.name, right.name)
         self.assertIsNone(left.pinned_worker_id)
 

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import httpx
 
+from vibecoder.agent_service import AgentService
+from vibecoder.domain import AgentKind, AgentStatus
 from vibecoder.control_service import AuthorizationError, ControlService, LocalAuthorizer, PeerIdentity
 from vibecoder.errors import ConflictError, OperationError
 from vibecoder.github_identity import (GitHubFailureCategory, GitHubIdentityService,
@@ -79,8 +81,27 @@ class ProjectServiceTests(unittest.TestCase):
         self.assertNotIn(TOKEN, (Path(result["workspace_path"]) / ".git/config").read_text())
         users = self.service.users("repo")["users"]
         self.assertEqual(users[0]["github_user_id"], 42)
+        main = AgentService(self.db).get_main(result["id"])
+        self.assertEqual((main.kind, main.status), (AgentKind.MAIN, AgentStatus.ACTIVE))
+        main_id = main.id
         again = self.service.register(self.observation, branch=None, ignore_dirty=False, actor="root")
         self.assertFalse(again["changed"]); self.assertEqual(self.preparer.calls, 1)
+        self.assertEqual(AgentService(self.db).get_main(result["id"]).id, main_id)
+        self.assertEqual(len(AgentService(self.db).list(result["id"])), 1)
+
+    def test_main_failure_rolls_back_project_registration(self):
+        class FailingAgents:
+            def create_main(inner, *args, **kwargs):
+                raise OperationError("main creation failed")
+        service = ProjectService(self.db, self.identity, lambda: self.api,
+                                 Path(self.tmp.name) / "failing-workspaces", self.preparer,
+                                 agent_service=FailingAgents())
+        with self.assertRaises(OperationError):
+            service.register(self.observation, branch=None, ignore_dirty=False, actor="root")
+        self.assertIsNone(self.db.query_one("SELECT id FROM projects"))
+        self.assertIsNone(self.db.query_one("SELECT id FROM agents"))
+        self.assertEqual(self.db.query_one(
+            "SELECT status FROM project_registration_operations")["status"], "FAILED")
 
     def test_dirty_sha_branch_rules_and_ignore(self):
         dirty = dict(self.observation, dirty=True, untracked=True)

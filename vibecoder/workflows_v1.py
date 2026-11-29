@@ -21,6 +21,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .agent_service import AgentService
 from .errors import ConflictError, NotFoundError, OperationError, RetryDeferred, ValidationError
 from .github_identity import GitHubVerificationError, GitHubFailureCategory, utc_now
 from .sqlite import SQLiteRepository
@@ -512,13 +513,10 @@ class WorkflowService:
         if self.repository.query_one("SELECT 1 FROM discarded_events WHERE remote_kind=? AND remote_id=?",(kind,remote)):return 0
         self.repository.execute("INSERT INTO discarded_events VALUES(?,?,?,?,?,?,?)",(str(uuid.uuid4()),project,kind,remote,author,created,reason));return 1
     def _ensure_agent(self, project_id,name,role):
-        row=self.repository.query_one("SELECT id FROM agents WHERE project_id=? AND name=? COLLATE NOCASE",(project_id,name))
-        if row:return str(row["id"])
-        aid=str(uuid.uuid4());rid=str(uuid.uuid4());now=utc_now();instructions=f"Actúa como agente {name} ({role}) del proyecto. Limítate al workspace asignado."
-        with self.repository.transaction():
-            self.repository.execute("INSERT INTO agents VALUES(?,?,?,?,?,?,?,?,?)",(aid,project_id,name,role,"ACTIVE",1,None,now,now))
-            self.repository.execute("INSERT INTO agent_revisions VALUES(?,?,?,?,?,?,?,?,?)",(rid,aid,1,json.dumps([role]),"[]",json.dumps(["workspace_only","no_github"]),instructions,hashlib.sha256(instructions.encode()).hexdigest(),now))
-        return aid
+        # M07.1 makes SQLite's permanent agent record authoritative.  Agent
+        # creation from generated plan text belongs to M07.4 and is therefore
+        # deliberately not performed here.
+        return AgentService(self.repository).get_by_identifier(project_id,name).id
     def _schedule(self,project,kind,source_type,source_id,key,priority):
         now=utc_now();self.repository.execute("INSERT OR IGNORE INTO scheduled_jobs VALUES(?,?,?,?,?,'PENDING',?,?,0,?,?,?)",(str(uuid.uuid4()),project,kind,source_type,source_id,priority,now,key,now,now))
     def _begin_attempt(self,kind,operation_id,requested_by,base_sha=None,base_source=None):

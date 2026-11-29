@@ -1,14 +1,16 @@
-# AGENTS.md — vibecoder 0.0.1
+# AGENTS.md — vibecoder 0.0.2 development
 
-The active architecture is the provider-neutral M06 line. Do not restore APIs,
-migrations, entry points, or configuration formats from vibecoder 0.4.0.
+The active architecture is the provider-neutral M07 line. M06 documents the
+validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
+0.4.0 or superseded 0.0.1 persistence and identity models.
 
 ## Invariants
 
 - Provider-specific concepts stay behind plugin ports.
 - The core never exposes the GitHub credential to an AI plugin.
 - `UNKNOWN` executions and external operations require reconciliation; never retry blindly.
-- Agent names are scoped by project. Resource ambiguity is always an error.
+- Permanent agent identifiers are immutable and scoped by project. Agent
+  identity/history belong to vibecoder, never to a worker or provider session.
 - Secrets are references in SQLite, never values.
 - Unauthorised remote text must not enter agent-visible persistence.
 - Preserve workspace confinement, immutable revisions, human approvals, and verified merges.
@@ -38,6 +40,9 @@ migrations, entry points, or configuration formats from vibecoder 0.4.0.
   Confirmed quota failures may wait and retry; functional failures require an
   explicit retry; ambiguous effects remain `UNKNOWN`. Independent tasks verify
   current remote HEAD while dependent tasks inherit predecessor results.
+- M07.1 makes schema v2 `agents`, immutable definition revisions and lifecycle
+  events authoritative. Every registered project has exactly one active
+  `main`; specialist removal means archival, never identifier reuse or deletion.
 - The CLI must never open SQLite. Mutations belong to the daemon and use kernel peer credentials.
 - The GitHub PAT is daemon-owned secret material. Never include it in domain
   objects, diagnostics, audit details, exceptions, URLs, arguments or plugin contracts.

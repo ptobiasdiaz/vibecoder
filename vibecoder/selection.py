@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from .domain import Agent, ExecutionOutcome, ProviderExecution, ProviderSession, Worker
+from .domain import AgentExecutionProfile, ExecutionOutcome, ProviderExecution, ProviderSession, Worker
 from .errors import ConflictError, NotFoundError
 
 
@@ -13,7 +13,7 @@ class WorkerSelection:
     continued_session: ProviderSession | None
 
 
-def select_worker(agent: Agent, workers: Iterable[Worker], *,
+def select_worker(agent: AgentExecutionProfile, workers: Iterable[Worker], *,
                   sessions: Iterable[ProviderSession] = (),
                   previous_execution: ProviderExecution | None = None) -> WorkerSelection:
     if previous_execution and previous_execution.outcome is ExecutionOutcome.UNKNOWN:

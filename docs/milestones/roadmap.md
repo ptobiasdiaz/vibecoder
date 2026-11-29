@@ -34,3 +34,36 @@ M06.11 adds configurable autonomous/manual worker action policies while
 preserving human plan approval, human merge and systemd isolation. Telegram is
 explicitly deferred to 0.0.2. The channel design remains in
 `docs/roadmap/telegram-approvals-0.0.2.md`.
+
+## M07 — Agentes permanentes (0.0.2)
+
+M07.0 concluyó que Codex 0.167.0 no ofrece un contrato estable de export/import
+entre workers. ADR-0033 acepta una arquitectura híbrida: historial neutral y
+reconstrucción como garantía portable, con reanudación nativa local y vigente
+como optimización posterior a una selección de worker sin afinidad.
+
+| Milestone | Scope | State |
+|---|---|---|
+| M07.0 | Auditoría y viabilidad técnica; aprobación de ADR-0033 | Completado |
+| M07.1 | Modelo de dominio y persistencia de agentes | Pendiente |
+| M07.2 | Historial conversacional neutral, exportación y CLI | Pendiente |
+| M07.3 | Reconstrucción de contexto, sesiones híbridas e independencia de workers | Pendiente |
+| M07.4 | Planificación multiagente y ciclo de vida | Pendiente |
+| M07.5 | Conversación natural mediante GitHub Issues | Pendiente |
+| M07.6 | Labels, aprobación, cancelación y reconciliación | Pendiente |
+| M07.7 | Eliminación diferida de workers | Pendiente |
+| M07.8 | Nomenclatura de PRs y numeración acumulativa de tareas | Pendiente |
+| M07.9 | Única campaña de validación integral manual de 0.0.2 | Pendiente |
+| M07.10 | Documentación, paquete Debian y release 0.0.2 | Pendiente |
+
+## Metodología M07
+
+M07.1–M07.8 se validan y corrigen automáticamente con tests unitarios, de
+integración, regresión y seguridad, además de documentación y actualización del
+roadmap. Las pruebas live solo se usan en entornos autorizados y minimizando
+cuota. No se requieren campañas manuales por hito; M07.9 concentra la única
+aceptación manual integral. La intervención humana previa queda reservada para
+bloqueos, autorizaciones imprescindibles o decisiones funcionales nuevas.
+
+0.0.2 no tiene requisito de retrocompatibilidad con instalaciones, esquemas,
+interfaces o configuración de 0.0.1.

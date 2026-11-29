@@ -1,0 +1,23 @@
+{
+  "codex_binary_sha256": "cdcb45aaa01d0f14e298985e09465aebccd47f64ecd298aea44814af7b62bbda",
+  "codex_version": "0.167.0",
+  "generated_schema_sha256": "f2576ca5d46be4cfb159906264fbc173efcfcc917ea8fdc38323770e7b657b5a",
+  "poc_thread": {
+    "model": "gpt-6.2-sol",
+    "model_provider": "openai",
+    "turns": 2,
+    "final_total_tokens": 70947,
+    "context_preserved": true,
+    "origin_workspace_inaccessible": true,
+    "receiver_loaded_turns_without_authentication": 2,
+    "receiver_inference_tested": false
+  },
+  "reconstruction_thread": {
+    "turns": 1,
+    "final_total_tokens": 16463,
+    "expected": "JSON",
+    "observed": "JSON"
+  },
+  "real_turns_total": 3,
+  "synthetic_data_only": true
+}

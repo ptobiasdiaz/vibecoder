@@ -1,7 +1,7 @@
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=5), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
-INSERT INTO schema_metadata VALUES (1, 5, 'vibecoder-0.0.2');
+CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=6), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
+INSERT INTO schema_metadata VALUES (1, 6, 'vibecoder-0.0.2');
 CREATE TABLE installation (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE github_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), github_user_id INTEGER NOT NULL CHECK(github_user_id>0), login TEXT NOT NULL, credential_ref TEXT NOT NULL REFERENCES secret_metadata(id), status TEXT NOT NULL CHECK(status IN ('ONLINE','OFFLINE','AUTH_FAILED')), configured_at TEXT NOT NULL, checked_at TEXT NOT NULL, diagnosis_json TEXT NOT NULL DEFAULT '{}', consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures>=0), next_check_at TEXT);
 CREATE TABLE secret_metadata (id TEXT PRIMARY KEY, kind TEXT NOT NULL, storage_ref TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -283,6 +283,89 @@ CREATE INDEX runtime_approval_pending ON runtime_approval_requests(status,create
 
 CREATE TABLE issue_workflows (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), github_issue_id INTEGER NOT NULL, issue_number INTEGER NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(project_id,github_issue_id));
 CREATE TABLE authorized_messages (id TEXT PRIMARY KEY, issue_id TEXT REFERENCES issue_workflows(id), remote_kind TEXT NOT NULL, remote_id TEXT NOT NULL, author_github_id INTEGER NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(remote_kind,remote_id));
+CREATE TABLE external_message_revisions (
+    id TEXT PRIMARY KEY,
+    message_id TEXT NOT NULL REFERENCES authorized_messages(id),
+    revision INTEGER NOT NULL CHECK(revision>0),
+    body TEXT NOT NULL,
+    body_digest TEXT NOT NULL,
+    remote_updated_at TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    UNIQUE(message_id,revision), UNIQUE(message_id,body_digest)
+);
+CREATE TRIGGER immutable_message_revision_update BEFORE UPDATE ON external_message_revisions BEGIN SELECT RAISE(ABORT,'message revisions are immutable'); END;
+CREATE TRIGGER immutable_message_revision_delete BEFORE DELETE ON external_message_revisions BEGIN SELECT RAISE(ABORT,'message revisions are immutable'); END;
+CREATE TABLE conversation_requests (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    issue_id TEXT NOT NULL REFERENCES issue_workflows(id),
+    message_id TEXT NOT NULL REFERENCES authorized_messages(id),
+    message_revision_id TEXT NOT NULL REFERENCES external_message_revisions(id),
+    target_agent_id TEXT REFERENCES agents(id),
+    parent_request_id TEXT REFERENCES conversation_requests(id),
+    kind TEXT NOT NULL CHECK(kind IN ('INTERPRET','DELEGATED')),
+    state TEXT NOT NULL CHECK(state IN ('PENDING','RUNNING','DELEGATION_PENDING','RESPONSE_READY','PUBLICATION_PENDING','WAITING_RETRY','COMPLETED','FAILED','UNKNOWN','REJECTED')),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count>=0),
+    next_retry_at TEXT,
+    error_category TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(message_revision_id,kind,target_agent_id),
+    FOREIGN KEY(target_agent_id,project_id) REFERENCES agents(id,project_id)
+);
+CREATE INDEX conversation_requests_ready ON conversation_requests(state,next_retry_at,created_at,id);
+CREATE INDEX conversation_requests_issue ON conversation_requests(issue_id,created_at,id);
+CREATE UNIQUE INDEX conversation_requests_one_interpretation
+    ON conversation_requests(message_id) WHERE kind = 'INTERPRET';
+CREATE TABLE conversation_interpretations (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE REFERENCES conversation_requests(id),
+    main_agent_id TEXT NOT NULL REFERENCES agents(id),
+    intent TEXT NOT NULL CHECK(intent IN ('ANSWER','DELEGATE','PLAN','REVISE_PLAN','CLARIFY')),
+    payload_json TEXT NOT NULL,
+    execution_id TEXT UNIQUE REFERENCES provider_executions(id),
+    created_at TEXT NOT NULL
+);
+CREATE TRIGGER immutable_interpretation_update BEFORE UPDATE ON conversation_interpretations BEGIN SELECT RAISE(ABORT,'interpretations are immutable'); END;
+CREATE TRIGGER immutable_interpretation_delete BEFORE DELETE ON conversation_interpretations BEGIN SELECT RAISE(ABORT,'interpretations are immutable'); END;
+CREATE TABLE conversation_delegations (
+    id TEXT PRIMARY KEY,
+    interpretation_id TEXT NOT NULL UNIQUE REFERENCES conversation_interpretations(id),
+    source_request_id TEXT NOT NULL REFERENCES conversation_requests(id),
+    delegated_request_id TEXT NOT NULL UNIQUE REFERENCES conversation_requests(id),
+    target_agent_id TEXT NOT NULL REFERENCES agents(id),
+    question TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE conversation_responses (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE REFERENCES conversation_requests(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    response_kind TEXT NOT NULL CHECK(response_kind IN ('ANSWER','CLARIFY','SPECIALIST')),
+    body TEXT NOT NULL,
+    body_digest TEXT NOT NULL,
+    execution_id TEXT REFERENCES provider_executions(id),
+    created_at TEXT NOT NULL
+);
+CREATE TRIGGER immutable_conversation_response_update BEFORE UPDATE ON conversation_responses BEGIN SELECT RAISE(ABORT,'conversation responses are immutable'); END;
+CREATE TABLE conversation_publications (
+    id TEXT PRIMARY KEY,
+    response_id TEXT NOT NULL UNIQUE REFERENCES conversation_responses(id),
+    external_operation_id TEXT NOT NULL UNIQUE REFERENCES external_operations(id),
+    github_comment_id INTEGER UNIQUE,
+    status TEXT NOT NULL CHECK(status IN ('INTENDED','SUCCEEDED','UNKNOWN','FAILED')),
+    part_count INTEGER NOT NULL DEFAULT 1 CHECK(part_count>0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE plan_revision_supersessions (
+    plan_revision_id TEXT PRIMARY KEY REFERENCES plan_revisions(id),
+    request_id TEXT NOT NULL REFERENCES conversation_requests(id),
+    replacement_plan_revision_id TEXT UNIQUE REFERENCES plan_revisions(id),
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE discarded_events (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), remote_kind TEXT NOT NULL, remote_id TEXT NOT NULL, author_github_id INTEGER, remote_created_at TEXT NOT NULL, discard_reason TEXT NOT NULL, UNIQUE(remote_kind,remote_id));
 CREATE TABLE plan_revisions (id TEXT PRIMARY KEY, issue_id TEXT NOT NULL REFERENCES issue_workflows(id), revision INTEGER NOT NULL CHECK(revision>0), status TEXT NOT NULL, canonical_hash TEXT NOT NULL, plan_json TEXT NOT NULL, contract_version INTEGER NOT NULL CHECK(contract_version=2), catalog_digest TEXT NOT NULL, catalog_json TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(issue_id,revision), UNIQUE(issue_id,canonical_hash));
 CREATE TRIGGER immutable_plan_update BEFORE UPDATE ON plan_revisions BEGIN SELECT RAISE(ABORT,'plan revisions are immutable'); END;

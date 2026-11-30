@@ -15,7 +15,7 @@ from typing import Any, Mapping, Protocol
 from .domain import (ExecutionOutcome, ExecutionState,
                      PluginCapability, ProviderExecution, ProviderSession,
                      ProviderSessionStatus, Worker, WorkerStatus)
-from .errors import ConflictError, InvalidTransition, NotFoundError, OperationError
+from .errors import ConflictError, InvalidTransition, NotFoundError, OperationError, ValidationError
 from .github_identity import utc_now
 from .history import HistoryService
 from .hybrid_sessions import (AgentLeaseService, ContextReconstructor,
@@ -285,7 +285,8 @@ class WorkerService:
     def execute_agent(self, *, agent_id: str, project_id: str, purpose: str,
                       idempotency_key: str, instructions: str,
                       workspace_id: str | None = None, mode: str = "success",
-                      history_context: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                      history_context: Mapping[str, Any] | None = None,
+                      execution_policy: str = "worker-default") -> dict[str, Any]:
         """Common productive path: lease, neutral selection, continuity, fenced execution."""
         existing = self.repository.query_one(
             "SELECT * FROM provider_executions WHERE idempotency_key=?", (idempotency_key,))
@@ -310,8 +311,12 @@ class WorkerService:
                 "SELECT path,base_sha FROM workspaces WHERE project_id=? AND purpose='PROJECT'", (project_id,))
         try:
             agent = AgentService(self.repository).get(agent_id)
+            if execution_policy not in {"worker-default","read-only"}:
+                raise ValidationError("política de ejecución no soportada")
+            effective_policy = ("restricted" if execution_policy == "read-only"
+                                else self.get(worker.id)["approval_policy"])
             compatibility = json.dumps({"provider": worker.plugin_id, "plugin_version": worker.plugin_version,
-                "policy": self.get(worker.id)["approval_policy"]}, sort_keys=True, separators=(",", ":"))
+                "policy": effective_policy, "execution_profile": execution_policy}, sort_keys=True, separators=(",", ":"))
             compatibility_digest = __import__("hashlib").sha256(compatibility.encode()).hexdigest()
             policy_digest = __import__("hashlib").sha256(json.dumps({
                 "purpose": purpose, "plan_revision_id": context.get("plan_revision_id"),
@@ -343,7 +348,7 @@ class WorkerService:
                     handle = None
                 else:
                     try:
-                        self.continue_session(str(session["id"]))
+                        self.continue_session(str(session["id"]), approval_policy=effective_policy)
                     except (ConflictError, OperationError):
                         # Local capability/state rejection occurs before a
                         # provider turn and is therefore safe to reconstruct.
@@ -362,7 +367,8 @@ class WorkerService:
                     git_references={"base_sha": workspace.get("base_sha")})
                 instructions = str(manifest["context"]) + "\n\nCURRENT_OPERATION\n" + instructions
                 session = self.create_session(project_id, agent_id, purpose,
-                    str(manifest["context_digest"]), worker.id, workspace_id)
+                    str(manifest["context_digest"]), worker.id, workspace_id,
+                    approval_policy=effective_policy)
             decision = ContinuityService(self.repository).decide(
                 lease_id=str(lease["id"]), token=token, generation=generation,
                 history_cursor=cursor, revision=agent.current_revision,
@@ -374,7 +380,8 @@ class WorkerService:
                 "native_handle_id": decision.get("handle_id"),
                 "reconstruction_manifest_id": decision.get("manifest_id")})
             execution = self.execute(str(session["id"]), idempotency_key, instructions,
-                mode=mode, history_context=context, lease_authorization=(str(lease["id"]), token, generation))
+                mode=mode, history_context=context, lease_authorization=(str(lease["id"]), token, generation),
+                approval_policy=effective_policy)
             outcome = str(execution.get("outcome") or "UNKNOWN")
             if outcome != "UNKNOWN":
                 updated_cursor = int(self.repository.query_one(
@@ -405,7 +412,8 @@ class WorkerService:
             raise
 
     def create_session(self, project_id: str, agent_id: str, purpose: str, context_hash: str,
-                       worker_query: str, workspace_id: str | None = None) -> dict[str, Any]:
+                       worker_query: str, workspace_id: str | None = None,
+                       approval_policy: str | None = None) -> dict[str, Any]:
         item = self.get(worker_query)
         if item["status"] != "READY": raise ConflictError("worker no utilizable")
         plugin = self.plugins.resolve(f"{item['plugin_id']}@{item['plugin_version']}")
@@ -414,24 +422,27 @@ class WorkerService:
         self.repository.execute("INSERT INTO provider_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (session_id, project_id, agent_id, item["id"], workspace_id, purpose, context_hash,
              None, "CREATING", "{}", now, now))
+        effective_policy = approval_policy or item["approval_policy"]
+        if effective_policy not in {"manual","autonomous","restricted"}: raise ValidationError("política de aprobación no válida")
         try:
             result = self.launcher.invoke(spec, runtime_request(spec, "create_session", {"session_id": session_id, "context_hash": context_hash,
-                "approval_policy": item["approval_policy"], "runtime_config": item["configuration"]}))
+                "approval_policy": effective_policy, "runtime_config": item["configuration"]}))
             self.repository.execute("UPDATE provider_sessions SET provider_reference=?,status='ACTIVE',continuity_json=?,updated_at=? WHERE id=?",
-                (result.get("provider_reference"), json.dumps(result.get("continuity", {})), utc_now(), session_id))
+                (result.get("provider_reference"), json.dumps({**result.get("continuity", {}),"approval_policy":effective_policy}), utc_now(), session_id))
         except OperationError:
             self.repository.execute("UPDATE provider_sessions SET status='UNKNOWN',updated_at=? WHERE id=?", (utc_now(), session_id)); raise
         return self.repository.query_one("SELECT * FROM provider_sessions WHERE id=?", (session_id,)) or {}
 
-    def continue_session(self, session_id: str) -> dict[str, Any]:
+    def continue_session(self, session_id: str, *, approval_policy: str | None = None) -> dict[str, Any]:
         session = self.repository.query_one("SELECT * FROM provider_sessions WHERE id=?", (session_id,))
         if not session or session["status"] != "ACTIVE": raise ConflictError("sesión no continuable")
         item = self.get(str(session["worker_id"])); plugin = self.plugins.resolve(f"{item['plugin_id']}@{item['plugin_version']}")
         if PluginCapability.SESSION_CONTINUATION.value not in item["capabilities"]:
             raise ConflictError("continuación de sesión no soportada")
         spec = replace(self._spec(item, plugin, session.get("workspace_id"), str(session["project_id"])), timeout=900)
+        effective_policy=approval_policy or item["approval_policy"]
         result = self.launcher.invoke(spec, runtime_request(spec, "continue_session",
-            {"provider_reference": session["provider_reference"], "approval_policy": item["approval_policy"],
+            {"provider_reference": session["provider_reference"], "approval_policy": effective_policy,
              "runtime_config": item["configuration"]}))
         self.repository.execute("UPDATE provider_sessions SET continuity_json=?,updated_at=? WHERE id=?",
             (json.dumps({"continued": bool(result.get("continued"))}), utc_now(), session_id))
@@ -440,7 +451,8 @@ class WorkerService:
     def execute(self, session_id: str, idempotency_key: str, instructions: str,
                 *, mode: str = "success", approval_timeout: int = 300,
                 history_context: Mapping[str, Any] | None = None,
-                lease_authorization: tuple[str, str, int] | None = None) -> dict[str, Any]:
+                lease_authorization: tuple[str, str, int] | None = None,
+                approval_policy: str | None = None) -> dict[str, Any]:
         existing = self.repository.query_one("SELECT * FROM provider_executions WHERE idempotency_key=?", (idempotency_key,))
         if existing: return existing
         session = self.repository.query_one("SELECT * FROM provider_sessions WHERE id=?", (session_id,))
@@ -453,6 +465,7 @@ class WorkerService:
         execution_timeout = 600
         spec = replace(self._spec(item, plugin, session.get("workspace_id"), str(session["project_id"])),
                        timeout=approval_timeout + execution_timeout + 30)
+        effective_policy=approval_policy or item["approval_policy"]
         execution_id, now = str(uuid.uuid4()), utc_now()
         context=dict(history_context or {})
         history=HistoryService(self.repository)
@@ -482,7 +495,7 @@ class WorkerService:
             result = self.launcher.invoke(spec, runtime_request(spec, "execute", {"execution_id": execution_id,
                 "session_id": session_id, "session_reference": session["provider_reference"],
                 "instructions": instructions, "mode": mode, "approval_timeout": approval_timeout,
-                "approval_policy": item["approval_policy"],
+                "approval_policy": effective_policy,
                 "history_turn_id": turn["id"],
                 "timeout": execution_timeout,
                 "runtime_config": item["configuration"]}))

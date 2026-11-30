@@ -60,6 +60,7 @@ class MultiAgentPlanningTests(unittest.TestCase):
         first,digest=self.plans.catalog("project"); second,digest2=self.plans.catalog("project")
         self.assertEqual((first,digest),(second,digest2)); self.assertEqual([x["identifier"] for x in first["agents"]],["graphics","main"])
         self.assertEqual(first["agents"][0]["status"],"ARCHIVED"); self.assertNotIn("worker",canonical_json(first).lower())
+        with self.assertRaises(ValidationError): self.plans.catalog("project",maximum_bytes=32)
 
     def test_projected_create_and_assignment_is_valid_but_not_materialized(self):
         validated=self.plans.validate("project",self.plan(operations=[self.create()],tasks=[self.task("graphics")]))

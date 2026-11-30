@@ -176,7 +176,7 @@ class CodexApprovalBridge:
                  client: RuntimeApprovalClient | None = None, approval_policy: str = "manual"):
         self.session_id, self.execution_id, self.timeout = session_id, execution_id, timeout
         self.client = client or RuntimeApprovalClient()
-        if approval_policy not in {"manual", "autonomous"}: raise ValueError("política de aprobación no válida")
+        if approval_policy not in {"manual", "autonomous", "restricted"}: raise ValueError("política de aprobación no válida")
         self.approval_policy = approval_policy
         self.residual_requests: list[dict[str, Any]] = []
 
@@ -191,7 +191,7 @@ class CodexApprovalBridge:
         summary = (f"Comando: {details.get('command')}" if kind == "COMMAND" else
             f"Cambio de archivos: {details.get('reason') or params['itemId']}" if kind == "FILE_CHANGE" else
             f"Permisos adicionales: {details.get('reason') or params['itemId']}")
-        if self.approval_policy == "autonomous":
+        if self.approval_policy in {"autonomous", "restricted"}:
             self.residual_requests.append({"kind": kind, "provider_request_ref": provider_ref,
                 "item_id": params["itemId"], "reason": _sanitize(str(details.get("reason", "")))[:500]})
             response = ({"decision": "decline"} if kind in {"COMMAND", "FILE_CHANGE"}
@@ -245,7 +245,7 @@ class RuntimeHistoryBridge:
 
 def _approval_policy(arguments: dict[str, Any]) -> str:
     value = str(arguments.get("approval_policy", "manual"))
-    if value not in {"manual", "autonomous"}: raise ValueError("política de aprobación no válida")
+    if value not in {"manual", "autonomous", "restricted"}: raise ValueError("política de aprobación no válida")
     return value
 
 

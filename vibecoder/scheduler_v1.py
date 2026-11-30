@@ -12,7 +12,7 @@ from .sqlite import SQLiteRepository
 
 
 class PersistentScheduler:
-    SAFE_RETRY_KINDS = frozenset({"POLL_PROJECT", "GENERATE_PLAN", "PUBLISH_PLAN", "POLL_PULL_REQUESTS"})
+    SAFE_RETRY_KINDS = frozenset({"POLL_PROJECT", "GENERATE_PLAN", "PUBLISH_PLAN", "PUBLISH_CONVERSATION", "POLL_PULL_REQUESTS"})
 
     def __init__(self, repository: SQLiteRepository, workflows: Any, *, runner_id: str | None = None,
                  lease_seconds: int = 120):
@@ -33,10 +33,17 @@ class PersistentScheduler:
             # A crashed local poll can safely be repeated; provider and publication
             # jobs rely on their own idempotency records. Task execution cannot.
             pre_effect = row["kind"]=="EXECUTE_TASK" and self.repository.query_one("SELECT 1 FROM workflow_attempts a JOIN task_runs tr ON tr.task_id=a.operation_id WHERE a.operation_kind='TASK' AND a.operation_id=? AND a.status='RUNNING' AND a.provider_execution_id IS NULL AND tr.status='PREPARING'",(row["source_id"],))
-            state="FAILED" if pre_effect else "PENDING" if row["kind"] in self.SAFE_RETRY_KINDS else "UNKNOWN"
+            conversation_safe=False
+            if row["kind"] in {"INTERPRET_MESSAGE","RESPOND_DELEGATION"}:
+                suffix="interpret" if row["kind"]=="INTERPRET_MESSAGE" else "specialist"
+                execution=self.repository.query_one("SELECT outcome FROM provider_executions WHERE idempotency_key LIKE ? ORDER BY created_at DESC LIMIT 1",(f"conversation:{row['source_id']}:{suffix}:attempt:%",))
+                conversation_safe=not execution or execution.get("outcome") not in {None,"UNKNOWN"}
+            state="FAILED" if pre_effect else "PENDING" if row["kind"] in self.SAFE_RETRY_KINDS or conversation_safe else "UNKNOWN"
             self.repository.execute("UPDATE scheduled_jobs SET state=?,updated_at=? WHERE id=?",(state,now,row["id"]))
             self.repository.execute("DELETE FROM job_leases WHERE job_id=?",(row["id"],))
-            if state=="UNKNOWN": self._barrier(f"job interrumpido con efecto incierto: {row['id']}")
+            if state=="UNKNOWN":
+                if row["kind"] in {"INTERPRET_MESSAGE","RESPOND_DELEGATION"}:self.repository.execute("UPDATE conversation_requests SET state='UNKNOWN',error_category='DAEMON_RESTART',updated_at=? WHERE id=?",(now,row["source_id"]))
+                self._barrier(f"job interrumpido con efecto incierto: {row['id']}")
         # A task which stopped while preparing/merging its local workspace has
         # not started the provider and cannot have produced a remote effect.
         # Classify that state explicitly instead of manufacturing UNKNOWN.
@@ -118,6 +125,9 @@ class PersistentScheduler:
         if job["kind"]=="PUBLISH_PLAN":return self.workflows.publish_plan(str(job["source_id"]))
         if job["kind"]=="EXECUTE_TASK":return self.workflows.execute_task(str(job["source_id"]))
         if job["kind"]=="APPLY_CORRECTION":return self.workflows.apply_correction(str(job["source_id"]))
+        if job["kind"]=="INTERPRET_MESSAGE":return self.workflows.interpret_message(str(job["source_id"]))
+        if job["kind"]=="RESPOND_DELEGATION":return self.workflows.respond_delegation(str(job["source_id"]))
+        if job["kind"]=="PUBLISH_CONVERSATION":return self.workflows.publish_conversation(str(job["source_id"]))
         raise ValueError(f"tipo de job no soportado: {job['kind']}")
 
     def _finish(self,job,state,error):

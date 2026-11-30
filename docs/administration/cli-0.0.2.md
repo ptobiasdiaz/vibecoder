@@ -35,5 +35,11 @@ tarea. `agent show` incluye asignaciones, operaciones aprobadas y eventos de
 ciclo de vida. Estas vistas son solo de consulta: no modifican agentes, no
 acceden directamente a SQLite y no inician inferencia.
 
+M07.5 añade a `workflow status` dos colecciones de diagnóstico de solo lectura:
+`conversations` muestra Issue, estado, destinatario, intentos y error; y
+`delegations` conserva la correlación main→especialista. La conversación se
+produce naturalmente en una Issue ya incorporada al workflow; no existe un
+comando `ask`, ni una mutación administrativa alternativa.
+
 El historial es privado incluso después de la redacción. Requiere acceso al
 socket administrativo y nunca accede a GitHub, `CODEX_HOME` ni consume cuota.

@@ -50,7 +50,7 @@ class WorkerApprovalPolicyTests(unittest.TestCase):
                 ("w", "existing", "fake", "1.0.0", "READY", "{}", "/tmp/w", 1, 0, NOW, None, NOW, NOW))
             db.execute("DROP TABLE worker_approval_policies"); db.close()
             reopened = SQLiteRepository(path)
-            self.assertEqual(reopened.schema_version, 5)
+            self.assertEqual(reopened.schema_version, 6)
             self.assertEqual(reopened.query_one("SELECT policy FROM worker_approval_policies WHERE worker_id='w'")["policy"], "manual")
             reopened.close()
 
@@ -97,6 +97,14 @@ class WorkerApprovalPolicyTests(unittest.TestCase):
         self.assertEqual(reply.response, {"decision": "decline"})
         self.assertEqual(bridge.residual_requests[0]["kind"], "COMMAND")
         bridge.confirm(reply.approval_id)
+
+    def test_restricted_conversation_denies_every_escalation_without_broker(self):
+        class NoBroker:
+            def request(self,*_args,**_kwargs):raise AssertionError("restricted policy must not reach broker")
+        bridge=CodexApprovalBridge("s","e",client=NoBroker(),approval_policy="restricted")
+        command=bridge("item/commandExecution/requestApproval",{"threadId":"t","turnId":"u","itemId":"i","command":"touch forbidden","reason":"write"},"1")
+        permission=bridge("item/permissions/requestApproval",{"threadId":"t","turnId":"u","itemId":"p","permissions":{"network":{"enabled":True}},"reason":"network"},"2")
+        self.assertEqual(command.response,{"decision":"decline"});self.assertEqual(permission.response,{"permissions":{"fileSystem":None,"network":None},"scope":"turn"})
 
     def test_cli_add_set_and_status_forms(self):
         parser = build_parser()

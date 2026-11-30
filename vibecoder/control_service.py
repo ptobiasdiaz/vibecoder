@@ -212,6 +212,13 @@ class ControlService:
                     "plans": self.repository.query_all("SELECT p.id,p.issue_id,p.revision,p.contract_version,p.canonical_hash,m.status materialization_status,m.error materialization_error,p.created_at FROM plan_revisions p LEFT JOIN plan_materializations m ON m.plan_revision_id=p.id ORDER BY p.created_at DESC"),
                     "agent_operations": self.repository.query_all("SELECT plan_revision_id,ordinal,operation,identifier,expected_revision,status,result_agent_id,result_revision FROM plan_agent_operations ORDER BY plan_revision_id,ordinal"),
                     "tasks": self.repository.query_all("SELECT t.id,t.logical_id,a.identifier agent,t.agent_revision,t.status,t.updated_at FROM tasks t JOIN agents a ON a.id=t.agent_id ORDER BY t.created_at"),
+                    "conversations": self.repository.query_all("""SELECT q.id,i.issue_number,q.kind,q.state,
+                        a.identifier target_agent,q.attempt_count,q.error_category,q.created_at,q.updated_at
+                        FROM conversation_requests q JOIN issue_workflows i ON i.id=q.issue_id
+                        LEFT JOIN agents a ON a.id=q.target_agent_id ORDER BY q.created_at,q.id"""),
+                    "delegations": self.repository.query_all("""SELECT d.id,d.source_request_id,d.delegated_request_id,
+                        a.identifier target_agent,d.created_at FROM conversation_delegations d
+                        JOIN agents a ON a.id=d.target_agent_id ORDER BY d.created_at,d.id"""),
                     "pull_requests": self.repository.query_all("SELECT id,number,status,head_ref,base_ref,updated_at FROM pull_requests ORDER BY created_at")}
         if operation == "workflow.poll":
             if self.scheduler is None: raise ValueError("scheduler no disponible")

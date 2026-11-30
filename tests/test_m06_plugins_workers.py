@@ -164,6 +164,16 @@ class PluginWorkerTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             _assert_execution_fence(self.db,worker["id"],second["id"])
 
+    def test_conversation_override_is_read_only_and_handle_incompatible_with_writes(self):
+        worker=self.add();agent=self.seed_project_agent();workspace=self.root/"conversation";workspace.mkdir();(workspace/"AGENTS.md").write_text("official\n")
+        self.db.execute("INSERT INTO workspaces VALUES('conversation-workspace','p','PROJECT',?,'main',?,'READY',?,?)",(str(workspace),"a"*40,NOW,NOW));original=self.workers.launcher.invoke;captured=[]
+        def invoke(spec,request):
+            if request["operation"] in {"create_session","continue_session","execute"}:captured.append((request["operation"],request["arguments"].get("approval_policy")))
+            return original(spec,request)
+        self.workers.launcher.invoke=invoke
+        first=self.workers.execute_agent(agent_id=agent.id,project_id="p",purpose="CONVERSATION",idempotency_key="conversation:readonly",instructions="answer",execution_policy="read-only",history_context={"conversation_key":"issue:1:main"});self.assertEqual(first["outcome"],"SUCCEEDED");self.assertTrue(captured);self.assertTrue(all(policy=="restricted" for _,policy in captured))
+        captured.clear();second=self.workers.execute_agent(agent_id=agent.id,project_id="p",purpose="TASK",idempotency_key="task:writable",instructions="implement",history_context={"conversation_key":"task:1"});self.assertEqual(second["outcome"],"SUCCEEDED");self.assertIn(("create_session","manual"),captured);self.assertNotIn(("continue_session","manual"),captured)
+
     def test_failed_neutral_selection_releases_reservation(self):
         worker=self.add(); agent=self.seed_project_agent(); self.workers.disable(worker["id"],"test")
         with self.assertRaises(ConflictError):

@@ -46,7 +46,7 @@ class CodexAppServer:
         self._events: queue.Queue[str | None] = queue.Queue()
         self.approval_handler = approval_handler
         self.event_observer = event_observer
-        if approval_policy not in {"manual", "autonomous"}:
+        if approval_policy not in {"manual", "autonomous", "restricted"}:
             raise ValueError("política de aprobación Codex no válida")
         self.approval_policy = approval_policy
         self._approval_confirmations: list[str] = []

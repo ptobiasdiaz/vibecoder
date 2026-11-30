@@ -1,9 +1,7 @@
 import unittest
 
 from vibecoder.domain import (
-    AgentExecutionProfile, AgentStatus, ExecutionCapacity, ExecutionOutcome, ExecutionState,
-    GitHubConnectivity, PluginCapability, ProviderExecution, ProviderSession,
-    ProviderSessionStatus, PublicReadiness, Worker, WorkerStatus,
+    ExecutionCapacity, GitHubConnectivity, PluginCapability, PublicReadiness, Worker, WorkerStatus,
 )
 from vibecoder.errors import ConflictError
 from vibecoder.operational import derive_operational_state
@@ -16,42 +14,25 @@ def worker(identifier, *, status=WorkerStatus.READY, active=0, limit=2, capabili
 
 
 class SelectionTests(unittest.TestCase):
-    def setUp(self):
-        self.agent = AgentExecutionProfile("a", "p", "main", "coord", (),
-                           frozenset({PluginCapability.STRUCTURED_OUTPUT}), (), 1, AgentStatus.ACTIVE)
-
     def test_selection_is_deterministic(self):
-        selected = select_worker(self.agent, [worker("z", capabilities=(PluginCapability.STRUCTURED_OUTPUT,)),
-                                               worker("a", capabilities=(PluginCapability.STRUCTURED_OUTPUT,))])
+        selected = select_worker([worker("z", capabilities=(PluginCapability.STRUCTURED_OUTPUT,)),
+                                  worker("a", capabilities=(PluginCapability.STRUCTURED_OUTPUT,))],
+            required_capabilities=frozenset({PluginCapability.STRUCTURED_OUTPUT}))
         self.assertEqual(selected.worker.id, "a")
 
-    def test_continuity_precedes_load(self):
-        session = ProviderSession("s", "p", "a", "coord", "z", "h", ProviderSessionStatus.ACTIVE)
-        selected = select_worker(self.agent, [worker("a", capabilities=(PluginCapability.STRUCTURED_OUTPUT,)),
-                                               worker("z", active=1, capabilities=(PluginCapability.STRUCTURED_OUTPUT,))],
-                                 sessions=[session])
-        self.assertEqual(selected.worker.id, "z")
-        self.assertEqual(selected.continued_session, session)
-
-    def test_pinned_unavailable_is_not_substituted(self):
-        agent = AgentExecutionProfile(**{**self.agent.__dict__, "pinned_worker_id": "x"})
-        with self.assertRaises(ConflictError):
-            select_worker(agent, [worker("x", status=WorkerStatus.UNAVAILABLE,
-                                         capabilities=(PluginCapability.STRUCTURED_OUTPUT,)),
-                                  worker("y", capabilities=(PluginCapability.STRUCTURED_OUTPUT,))])
+    def test_selection_uses_load_and_has_no_session_affinity(self):
+        selected = select_worker([worker("a", capabilities=(PluginCapability.STRUCTURED_OUTPUT,)),
+                                  worker("z", active=1, capabilities=(PluginCapability.STRUCTURED_OUTPUT,))],
+            required_capabilities=frozenset({PluginCapability.STRUCTURED_OUTPUT}))
+        self.assertEqual(selected.worker.id, "a")
 
     def test_insufficient_capability_or_capacity_is_rejected(self):
         with self.assertRaises(ConflictError):
-            select_worker(self.agent, [worker("x")])
+            select_worker([worker("x")], required_capabilities=frozenset({PluginCapability.STRUCTURED_OUTPUT}))
         with self.assertRaises(ConflictError):
-            select_worker(self.agent, [worker("x", active=2, limit=2,
-                                                capabilities=(PluginCapability.STRUCTURED_OUTPUT,))])
-
-    def test_unknown_execution_blocks_reassignment(self):
-        execution = ProviderExecution("e", "old", "s", ExecutionState.FINISHED, "key", ExecutionOutcome.UNKNOWN)
-        with self.assertRaises(ConflictError):
-            select_worker(self.agent, [worker("x", capabilities=(PluginCapability.STRUCTURED_OUTPUT,))],
-                          previous_execution=execution)
+            select_worker([worker("x", active=2, limit=2,
+                                  capabilities=(PluginCapability.STRUCTURED_OUTPUT,))],
+                required_capabilities=frozenset({PluginCapability.STRUCTURED_OUTPUT}))
 
 
 class OperationalTests(unittest.TestCase):

@@ -23,7 +23,7 @@ class SQLiteTests(unittest.TestCase):
 
     def test_initializes_schema_two_and_integrity(self):
         db = SQLiteRepository(self.path)
-        self.assertEqual(db.schema_version, 3)
+        self.assertEqual(db.schema_version, 4)
         self.assertEqual(db.integrity_check(), ["ok"])
         db.close()
         self.assertEqual(classify_database(self.path), DatabaseKind.CURRENT)

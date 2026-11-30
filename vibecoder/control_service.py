@@ -230,7 +230,17 @@ class ControlService:
             agent=agents.get_by_identifier(str(project["id"]),str(arguments["agent"]))
             if operation=="agent.show":
                 revision=agents.revision(agent.id,int(arguments["revision"])) if arguments.get("revision") is not None else agents.current_definition(agent.id)
-                return {**self._agent_public(agents,agent,revision),"history":HistoryService(self.repository).statistics(agent.id)}
+                lease=self.repository.query_one("""SELECT id,status,worker_id,generation,operation_type,acquired_at,
+                    heartbeat_at,expires_at,release_reason FROM agent_execution_leases WHERE agent_id=?
+                    ORDER BY generation DESC LIMIT 1""",(agent.id,))
+                handles=self.repository.query_all("""SELECT id,provider,worker_id,history_cursor,agent_revision,
+                    availability,logical_status,last_used_at,invalidation_reason FROM native_session_handles
+                    WHERE agent_id=? ORDER BY created_at DESC LIMIT 20""",(agent.id,))
+                continuity=self.repository.query_one("""SELECT mode,worker_id,history_cursor,reason,created_at
+                    FROM agent_continuity_decisions WHERE agent_id=? ORDER BY created_at DESC,id DESC LIMIT 1""",(agent.id,))
+                return {**self._agent_public(agents,agent,revision),"history":HistoryService(self.repository).statistics(agent.id),
+                    "execution":{"latest_lease":lease,"active":bool(lease and lease["status"] in {"RESERVED","ACTIVE","UNKNOWN"})},
+                    "native_sessions":handles,"latest_continuity":continuity}
             return HistoryService(self.repository).history(agent.id,issue_number=arguments.get("issue"),
                 task_id=arguments.get("task"),attempt_id=arguments.get("attempt"),
                 conversation_id=arguments.get("conversation"),turn_id=arguments.get("turn"),

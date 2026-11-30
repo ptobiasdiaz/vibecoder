@@ -43,6 +43,9 @@ validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
 - M07.1 makes schema v2 `agents`, immutable definition revisions and lifecycle
   events authoritative. Every registered project has exactly one active
   `main`; specialist removal means archival, never identifier reuse or deletion.
+- M07.3 makes schema v4 agent leases and fencing authoritative for execution.
+  Worker selection is session-blind; native handles are worker-local optional
+  optimizations and stale cursors require deterministic context reconstruction.
 - The CLI must never open SQLite. Mutations belong to the daemon and use kernel peer credentials.
 - The GitHub PAT is daemon-owned secret material. Never include it in domain
   objects, diagnostics, audit details, exceptions, URLs, arguments or plugin contracts.

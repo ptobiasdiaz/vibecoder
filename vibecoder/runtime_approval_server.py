@@ -14,6 +14,20 @@ from .sqlite import SQLiteRepository
 from .history import HistoryService
 
 
+def _assert_execution_fence(repository: SQLiteRepository, worker_id: str, execution_id: object) -> None:
+    """Reject late runtime messages when an M07 lease protects the execution."""
+    protected = repository.query_one("""SELECT l.id,l.status,l.generation,c.generation current_generation
+        FROM agent_execution_leases l JOIN agent_fencing_counters c ON c.agent_id=l.agent_id
+        WHERE l.provider_execution_id=?""", (execution_id,))
+    if protected and (protected["status"] != "ACTIVE" or
+                      int(protected["generation"]) != int(protected["current_generation"])):
+        raise PermissionError("generación de ejecución obsoleta")
+    if protected:
+        owner = repository.query_one("SELECT worker_id FROM agent_execution_leases WHERE id=?", (protected["id"],))
+        if not owner or owner["worker_id"] != worker_id:
+            raise PermissionError("worker no autorizado por el lease")
+
+
 class RuntimeApprovalHandler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
         connection: socket.socket = self.request; request_id = None
@@ -28,6 +42,7 @@ class RuntimeApprovalHandler(socketserver.BaseRequestHandler):
                 if not identity: raise PermissionError("identidad de runtime no autorizada")
                 worker_id = str(identity["worker_id"])
                 if request.operation == "approval.register":
+                    _assert_execution_fence(repository, worker_id, request.arguments.get("execution_id"))
                     result = RuntimeApprovalService(repository).register(worker_id, request.arguments)
                     turn = repository.query_one("SELECT id FROM agent_conversation_turns WHERE execution_id=? AND worker_id=?",
                                                 (request.arguments.get("execution_id"),worker_id))
@@ -59,6 +74,8 @@ class RuntimeApprovalHandler(socketserver.BaseRequestHandler):
                         WHERE t.id=? AND t.worker_id=? AND e.worker_id=? AND e.state='RUNNING'""",
                         (request.arguments["turn_id"],worker_id,worker_id))
                     if not turn: raise PermissionError("turno no autorizado para este worker")
+                    execution = repository.query_one("SELECT execution_id FROM agent_conversation_turns WHERE id=?", (turn["id"],))
+                    _assert_execution_fence(repository, worker_id, execution["execution_id"] if execution else None)
                     event=request.arguments["event"]; event_type=str(event.get("type","UNKNOWN_EVENT"))
                     if event_type=="METRICS":
                         raw=event.get("payload",{}); result=HistoryService(repository).metrics(str(turn["id"]),{

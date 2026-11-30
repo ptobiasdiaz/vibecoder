@@ -290,7 +290,10 @@ class AgentService:
         execution = self.repository.query_one(
             "SELECT 1 FROM provider_sessions s JOIN provider_executions e ON e.session_id=s.id WHERE s.agent_id=? AND (e.state<>'FINISHED' OR e.outcome='UNKNOWN') LIMIT 1",
             (agent_id,))
-        return bool(task or execution)
+        lease = self.repository.query_one(
+            "SELECT 1 FROM agent_execution_leases WHERE agent_id=? AND status IN ('RESERVED','ACTIVE','UNKNOWN') LIMIT 1",
+            (agent_id,))
+        return bool(task or execution or lease)
 
     def _lifecycle(self, agent_id: str, operation: str, previous: AgentStatus | None,
                    current: AgentStatus, provenance: Mapping[str, Any], now: str) -> None:

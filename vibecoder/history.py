@@ -123,18 +123,23 @@ class HistoryService:
                    prompt: str, instructions: str | None = None,
                    requested_model: str | None = None, issue_number: int | None = None,
                    plan_revision_id: str | None = None, task_id: str | None = None,
-                   attempt_id: str | None = None, execution_id: str | None = None) -> dict[str, Any]:
+                   attempt_id: str | None = None, execution_id: str | None = None,
+                   lease_id: str | None = None, fencing_generation: int | None = None,
+                   continuity_mode: str | None = None, native_handle_id: str | None = None,
+                   reconstruction_manifest_id: str | None = None) -> dict[str, Any]:
         conversation = self.repository.query_one("SELECT * FROM agent_conversations WHERE id=?", (conversation_id,))
         if not conversation: raise NotFoundError("conversación no encontrada")
         agent = self.agents.get(str(conversation["agent_id"])); identifier, now = str(uuid.uuid4()), _now()
         with self.repository.transaction():
             self.repository.execute("""INSERT INTO agent_conversation_turns
-                (id,conversation_id,agent_id,project_id,agent_revision,issue_number,plan_revision_id,task_id,attempt_id,execution_id,worker_id,provider,requested_model,effective_model,native_session_ref,native_turn_ref,started_at,finished_at,duration_ms,outcome,capture_status,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,NULL,NULL,NULL,'IN_PROGRESS',?,?)""",
+                (id,conversation_id,agent_id,project_id,agent_revision,issue_number,plan_revision_id,task_id,attempt_id,execution_id,worker_id,provider,requested_model,effective_model,native_session_ref,native_turn_ref,lease_id,fencing_generation,continuity_mode,native_handle_id,reconstruction_manifest_id,started_at,finished_at,duration_ms,outcome,capture_status,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,?,?,?, ?,NULL,NULL,NULL,'IN_PROGRESS',?,?)""",
                 (identifier, conversation_id, agent.id, agent.project_id, agent.current_revision,
                  issue_number if issue_number is not None else conversation["issue_number"],
                  plan_revision_id or conversation["plan_revision_id"], task_id or conversation["task_id"],
-                 attempt_id, execution_id, worker_id, provider, requested_model, now, now, now))
+                 attempt_id, execution_id, worker_id, provider, requested_model,
+                 lease_id, fencing_generation, continuity_mode, native_handle_id,
+                 reconstruction_manifest_id, now, now, now))
             self.append(identifier, "TURN_STARTED", "VIBECODER", {"provider": provider})
             if instructions is not None:
                 self.append(identifier, "INSTRUCTIONS", "VIBECODER", {"text": instructions})

@@ -1,7 +1,7 @@
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=3), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
-INSERT INTO schema_metadata VALUES (1, 3, 'vibecoder-0.0.2');
+CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=4), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
+INSERT INTO schema_metadata VALUES (1, 4, 'vibecoder-0.0.2');
 CREATE TABLE installation (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE github_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), github_user_id INTEGER NOT NULL CHECK(github_user_id>0), login TEXT NOT NULL, credential_ref TEXT NOT NULL REFERENCES secret_metadata(id), status TEXT NOT NULL CHECK(status IN ('ONLINE','OFFLINE','AUTH_FAILED')), configured_at TEXT NOT NULL, checked_at TEXT NOT NULL, diagnosis_json TEXT NOT NULL DEFAULT '{}', consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures>=0), next_check_at TEXT);
 CREATE TABLE secret_metadata (id TEXT PRIMARY KEY, kind TEXT NOT NULL, storage_ref TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -112,6 +112,11 @@ CREATE TABLE agent_conversation_turns (
     effective_model TEXT,
     native_session_ref TEXT,
     native_turn_ref TEXT,
+    lease_id TEXT,
+    fencing_generation INTEGER CHECK(fencing_generation IS NULL OR fencing_generation>0),
+    continuity_mode TEXT CHECK(continuity_mode IS NULL OR continuity_mode IN ('INITIAL','RESUME','RECONSTRUCT')),
+    native_handle_id TEXT,
+    reconstruction_manifest_id TEXT,
     started_at TEXT NOT NULL,
     finished_at TEXT,
     duration_ms INTEGER CHECK(duration_ms IS NULL OR duration_ms>=0),
@@ -168,6 +173,109 @@ CREATE TABLE agent_turn_metrics (
     total_tokens INTEGER CHECK(total_tokens IS NULL OR total_tokens>=0),
     observed_at TEXT NOT NULL
 );
+
+CREATE TABLE agent_fencing_counters (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    generation INTEGER NOT NULL CHECK(generation>=0),
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE agent_execution_leases (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK(generation>0),
+    lease_token TEXT NOT NULL UNIQUE,
+    operation_type TEXT NOT NULL,
+    operation_key TEXT NOT NULL,
+    attempt_id TEXT,
+    worker_id TEXT,
+    provider_execution_id TEXT,
+    status TEXT NOT NULL CHECK(status IN ('RESERVED','ACTIVE','UNKNOWN','RELEASED')),
+    acquired_at TEXT NOT NULL,
+    heartbeat_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    released_at TEXT,
+    release_reason TEXT,
+    UNIQUE(agent_id,generation),
+    UNIQUE(provider_execution_id),
+    FOREIGN KEY(agent_id,project_id) REFERENCES agents(id,project_id)
+);
+CREATE UNIQUE INDEX one_unresolved_agent_lease ON agent_execution_leases(agent_id)
+    WHERE status IN ('RESERVED','ACTIVE','UNKNOWN');
+CREATE INDEX agent_leases_status ON agent_execution_leases(status,expires_at);
+
+CREATE TABLE native_session_handles (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    worker_id TEXT NOT NULL,
+    native_reference TEXT NOT NULL,
+    history_cursor INTEGER NOT NULL CHECK(history_cursor>=0),
+    validity_digest TEXT NOT NULL,
+    agent_revision INTEGER NOT NULL CHECK(agent_revision>0),
+    compatibility_digest TEXT NOT NULL,
+    availability TEXT NOT NULL CHECK(availability IN ('AVAILABLE','UNCHECKED','UNAVAILABLE','INVALID','AMBIGUOUS')),
+    logical_status TEXT NOT NULL CHECK(logical_status IN ('CURRENT','STALE','INCOMPATIBLE','INVALID')),
+    created_by_lease_id TEXT NOT NULL REFERENCES agent_execution_leases(id),
+    created_generation INTEGER NOT NULL CHECK(created_generation>0),
+    provenance_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    invalidated_at TEXT,
+    invalidation_reason TEXT,
+    UNIQUE(agent_id,worker_id,native_reference),
+    FOREIGN KEY(agent_id,project_id) REFERENCES agents(id,project_id),
+    FOREIGN KEY(agent_id,agent_revision) REFERENCES agent_definition_revisions(agent_id,revision)
+);
+CREATE INDEX native_handles_lookup ON native_session_handles(agent_id,worker_id,availability,logical_status,history_cursor);
+
+CREATE TABLE context_reconstruction_manifests (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    lease_id TEXT NOT NULL REFERENCES agent_execution_leases(id),
+    generation INTEGER NOT NULL CHECK(generation>0),
+    operation_type TEXT NOT NULL,
+    attempt_id TEXT,
+    agent_revision INTEGER NOT NULL CHECK(agent_revision>0),
+    history_cursor INTEGER NOT NULL CHECK(history_cursor>=0),
+    algorithm_version INTEGER NOT NULL CHECK(algorithm_version>0),
+    sources_json TEXT NOT NULL,
+    git_references_json TEXT NOT NULL,
+    instruction_digest TEXT NOT NULL,
+    budget_json TEXT NOT NULL,
+    estimated_tokens INTEGER NOT NULL CHECK(estimated_tokens>=0),
+    included_json TEXT NOT NULL,
+    excluded_json TEXT NOT NULL,
+    completeness_json TEXT NOT NULL,
+    context_digest TEXT NOT NULL,
+    context_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(lease_id,generation),
+    FOREIGN KEY(agent_id,project_id) REFERENCES agents(id,project_id),
+    FOREIGN KEY(agent_id,agent_revision) REFERENCES agent_definition_revisions(agent_id,revision)
+);
+CREATE INDEX reconstruction_agent_cursor ON context_reconstruction_manifests(agent_id,history_cursor,created_at);
+
+CREATE TABLE agent_continuity_decisions (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    lease_id TEXT NOT NULL REFERENCES agent_execution_leases(id),
+    generation INTEGER NOT NULL CHECK(generation>0),
+    worker_id TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode IN ('INITIAL','RESUME','RECONSTRUCT')),
+    handle_id TEXT REFERENCES native_session_handles(id),
+    manifest_id TEXT REFERENCES context_reconstruction_manifests(id),
+    history_cursor INTEGER NOT NULL CHECK(history_cursor>=0),
+    validity_digest TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(lease_id,generation),
+    FOREIGN KEY(agent_id,project_id) REFERENCES agents(id,project_id)
+);
+CREATE INDEX continuity_agent ON agent_continuity_decisions(agent_id,created_at);
 CREATE TABLE provider_sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), agent_id TEXT NOT NULL, worker_id TEXT NOT NULL REFERENCES workers(id), workspace_id TEXT REFERENCES workspaces(id), purpose TEXT NOT NULL, context_hash TEXT NOT NULL, provider_reference TEXT, status TEXT NOT NULL, continuity_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(id,worker_id), FOREIGN KEY(agent_id,project_id) REFERENCES agents(id,project_id));
 CREATE TABLE provider_executions (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, worker_id TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, state TEXT NOT NULL CHECK(state IN ('PENDING','RUNNING','RECONCILING','FINISHED')), outcome TEXT CHECK(outcome IN ('SUCCEEDED','FAILED','UNKNOWN','CANCELLED','WAITING_AUTH','WAITING_QUOTA','UNSUPPORTED')), provider_reference TEXT, error_category TEXT, result_json TEXT NOT NULL DEFAULT '{}', reconciliation_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, CHECK((state='FINISHED')=(outcome IS NOT NULL)), FOREIGN KEY(session_id,worker_id) REFERENCES provider_sessions(id,worker_id));
 CREATE TABLE runtime_approval_requests (id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES workers(id), session_id TEXT NOT NULL REFERENCES provider_sessions(id), execution_id TEXT NOT NULL REFERENCES provider_executions(id), provider_request_ref TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('COMMAND','FILE_CHANGE','PERMISSIONS')), summary TEXT NOT NULL, details_json TEXT NOT NULL, allowed_decisions_json TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('PENDING','DECISION_RECORDED','DELIVERING','APPROVED','DENIED','EXPIRED','UNKNOWN')), decision TEXT CHECK(decision IN ('APPROVE','DENY')), actor TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, decided_at TEXT, delivered_at TEXT, resolved_at TEXT, diagnostic TEXT, UNIQUE(worker_id,execution_id,provider_request_ref));

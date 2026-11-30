@@ -1,5 +1,10 @@
 # M07.0 — Auditoría de sesiones, workers y aislamiento
 
+> Actualización M07.3: `AgentExecutionProfile`, pinning y preferencia por una
+> sesión local fueron eliminados del runtime productivo. Véase
+> [M07.3](../milestones/M07.3.md). Este documento conserva la evidencia
+> histórica observada durante M07.0.
+
 Estado de la auditoría: completada el 29 de noviembre de 2026 sobre el código
 `46ef68d` y una instalación Debian Sid de vibecoder 0.0.1.
 

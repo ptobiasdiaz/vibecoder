@@ -7,6 +7,7 @@ from typing import Any
 
 from .github_identity import utc_now
 from .errors import RetryDeferred
+from .hybrid_sessions import AgentBusyError
 from .sqlite import SQLiteRepository
 
 
@@ -54,6 +55,15 @@ class PersistentScheduler:
         if not job:return None
         try:
             result=self._dispatch(job)
+        except AgentBusyError as exc:
+            # Agent mutual exclusion is ordinary scheduler contention, not an
+            # execution failure. No worker or provider attempt was consumed.
+            self.repository.execute("DELETE FROM job_leases WHERE job_id=?",(job["id"],))
+            eligible=(datetime.now(timezone.utc)+timedelta(seconds=5)).isoformat()
+            self.repository.execute("UPDATE scheduled_jobs SET state='PENDING',eligible_at=?,updated_at=? WHERE id=?",
+                                    (eligible,utc_now(),job["id"]))
+            return {"job_id":job["id"],"state":"PENDING","error":type(exc).__name__,
+                    "next_retry_at":eligible}
         except RetryDeferred as exc:
             # The provider confirmed that no useful effect completed.  Keep
             # the same logical job pending, but the workflow will allocate a

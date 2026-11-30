@@ -1,7 +1,7 @@
 import unittest
 
 from vibecoder.domain import (
-    AgentExecutionProfile, AgentStatus, AuthenticationMethod, ExecutionOutcome, ExecutionState,
+    Agent, AgentKind, AgentOriginKind, AgentStatus, AuthenticationMethod, ExecutionOutcome, ExecutionState,
     PluginCapability, PluginDescriptor, Project, ProjectAuthorization,
     ProjectStatus, ProviderExecution, ProviderSession, ProviderSessionStatus,
     Worker, WorkerStatus, worker_transition_allowed,
@@ -17,10 +17,12 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(auth.project_id, project.id)
 
     def test_agents_are_scoped_to_project_and_need_no_worker(self):
-        left = AgentExecutionProfile("a1", "p1", "main", "coordinator", (), frozenset(), (), 1, AgentStatus.ACTIVE)
-        right = AgentExecutionProfile("a2", "p2", "main", "coordinator", (), frozenset(), (), 1, AgentStatus.ACTIVE)
-        self.assertEqual(left.name, right.name)
-        self.assertIsNone(left.pinned_worker_id)
+        left = Agent("a1", "p1", "main", AgentKind.MAIN, AgentStatus.ACTIVE,
+            ".vibecoder/agents/main/AGENTS.md", 1, "now", "now", AgentOriginKind.INTERNAL)
+        right = Agent("a2", "p2", "main", AgentKind.MAIN, AgentStatus.ACTIVE,
+            ".vibecoder/agents/main/AGENTS.md", 1, "now", "now", AgentOriginKind.INTERNAL)
+        self.assertEqual(left.identifier, right.identifier)
+        self.assertNotEqual(left.project_id, right.project_id)
 
     def test_plugin_descriptor_is_neutral_and_immutable(self):
         descriptor = PluginDescriptor("provider", "1", "Example", frozenset({"linux-x86_64"}),

@@ -11,11 +11,12 @@ from unittest.mock import patch
 
 from vibecoder.agent_service import AgentService
 from vibecoder.control_service import AuthorizationError, ControlService, LocalAuthorizer, PeerIdentity
-from vibecoder.domain import (AgentExecutionProfile, AgentStatus, ExecutionOutcome, PluginCapability,
+from vibecoder.domain import (ExecutionOutcome, PluginCapability,
                               WorkerStatus)
 from vibecoder.errors import ConflictError, OperationError
 from vibecoder.plugin_registry import PluginRegistry
 from vibecoder.sqlite import SQLiteRepository
+from vibecoder.runtime_approval_server import _assert_execution_fence
 from vibecoder.worker_runtime import (DirectProcessLauncher, RuntimeLaunchSpec,
                                       SystemdWorkerLauncher, runtime_request)
 from vibecoder.workers import ProvisionedIdentity, WorkerService, _safe_storage_root
@@ -33,7 +34,7 @@ class TestProvisioner:
 
 class PluginWorkerTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(); root = Path(self.tmp.name)
+        self.tmp = tempfile.TemporaryDirectory(); root = Path(self.tmp.name); self.root=root
         self.db = SQLiteRepository(root / "db")
         self.plugins = PluginRegistry(self.db)
         self.workers = WorkerService(self.db, self.plugins, root / "workers",
@@ -107,13 +108,11 @@ class PluginWorkerTests(unittest.TestCase):
 
     def test_selection_uses_persisted_ready_workers(self):
         first = self.add("z"); second = self.add("a")
-        agent = AgentExecutionProfile("agent", "project", "main", "role", (),
-            frozenset({PluginCapability.STRUCTURED_OUTPUT}), (), 1, AgentStatus.ACTIVE)
-        self.assertEqual(self.workers.select(agent).worker.name, "a")
-        pinned = AgentExecutionProfile(**{**agent.__dict__, "pinned_worker_id": first["id"]})
-        self.assertEqual(self.workers.select(pinned).worker.id, first["id"])
+        self.assertEqual(self.workers.select(
+            required_capabilities=frozenset({PluginCapability.STRUCTURED_OUTPUT})).worker.name, "a")
         self.workers.disable(first["id"], "test")
-        with self.assertRaises(ConflictError): self.workers.select(pinned)
+        self.assertEqual(self.workers.select(
+            required_capabilities=frozenset({PluginCapability.STRUCTURED_OUTPUT})).worker.id, second["id"])
 
     def test_sessions_execution_idempotency_unknown_reconciliation_and_cancel(self):
         worker = self.add(); agent = self.seed_project_agent()
@@ -142,6 +141,36 @@ class PluginWorkerTests(unittest.TestCase):
         self.assertEqual(failed["outcome"], "FAILED")
         unsupported = self.workers.execute(session["id"], "key-unsupported", "x", mode="unknown")
         self.assertEqual(self.workers.cancel(unsupported["id"], mode="unsupported")["outcome"], "UNSUPPORTED")
+
+    def test_productive_agent_execution_uses_lease_and_reconstruction(self):
+        worker=self.add(); agent=self.seed_project_agent(); workspace=self.root/"project"; workspace.mkdir()
+        (workspace/"AGENTS.md").write_text("official\n",encoding="utf-8")
+        self.db.execute("INSERT INTO workspaces VALUES('wp','p','PROJECT',?,'main',?,'READY',?,?)",
+            (str(workspace),"a"*40,NOW,NOW))
+        execution=self.workers.execute_agent(agent_id=agent.id,project_id="p",purpose="PLAN",
+            idempotency_key="hybrid:1",instructions="return a plan",
+            history_context={"conversation_key":"issue:1"})
+        self.assertEqual(execution["outcome"],"SUCCEEDED")
+        lease=self.db.query_one("SELECT * FROM agent_execution_leases WHERE agent_id=?",(agent.id,))
+        self.assertEqual(lease["status"],"RELEASED")
+        self.assertEqual(self.db.query_one("SELECT mode FROM agent_continuity_decisions")["mode"],"INITIAL")
+        self.assertIsNotNone(self.db.query_one("SELECT id FROM context_reconstruction_manifests"))
+        second=self.workers.execute_agent(agent_id=agent.id,project_id="p",purpose="PLAN",
+            idempotency_key="hybrid:2",instructions="return another plan",
+            history_context={"conversation_key":"issue:1"})
+        self.assertEqual(second["outcome"],"SUCCEEDED")
+        modes=[row["mode"] for row in self.db.query_all("SELECT mode FROM agent_continuity_decisions ORDER BY created_at,id")]
+        self.assertEqual(modes,["INITIAL","RESUME"])
+        with self.assertRaises(PermissionError):
+            _assert_execution_fence(self.db,worker["id"],second["id"])
+
+    def test_failed_neutral_selection_releases_reservation(self):
+        worker=self.add(); agent=self.seed_project_agent(); self.workers.disable(worker["id"],"test")
+        with self.assertRaises(ConflictError):
+            self.workers.execute_agent(agent_id=agent.id,project_id="p",purpose="PLAN",
+                idempotency_key="no-worker",instructions="x")
+        lease=self.db.query_one("SELECT status,release_reason FROM agent_execution_leases WHERE agent_id=?",(agent.id,))
+        self.assertEqual((lease["status"],lease["release_reason"]),("RELEASED","WORKER_SELECTION_FAILED"))
 
     def test_human_approval_wait_does_not_consume_execution_timeout(self):
         worker = self.add(); agent = self.seed_project_agent()

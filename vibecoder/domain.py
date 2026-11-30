@@ -1,4 +1,4 @@
-"""Provider-neutral domain model for vibecoder 0.0.1.
+"""Provider-neutral domain model for the active vibecoder architecture.
 
 Provider identifiers are opaque strings interpreted only by their plugin.
 """
@@ -265,32 +265,6 @@ class Worker:
     @property
     def usable(self) -> bool:
         return self.status is WorkerStatus.READY and self.active_executions < self.concurrency_limit
-
-
-@dataclass(frozen=True)
-class AgentExecutionProfile:
-    """Temporary worker-selection input, not an agent identity authority.
-
-    M07.3 will replace this profile when worker selection becomes independent
-    from native-session placement.  It deliberately carries no official agent
-    definition.
-    """
-    id: str
-    project_id: str
-    name: str
-    role: str
-    responsibilities: tuple[str, ...]
-    required_capabilities: frozenset[PluginCapability]
-    restrictions: tuple[str, ...]
-    instruction_revision: int
-    status: AgentStatus
-    pinned_worker_id: str | None = None
-
-    def __post_init__(self) -> None:
-        for value, name in ((self.id, "id"), (self.project_id, "project_id"), (self.name, "name"), (self.role, "role")):
-            _required(value, name)
-        if self.instruction_revision < 1:
-            raise ValidationError("instruction_revision debe ser positiva")
 
 
 @dataclass(frozen=True)

@@ -13,6 +13,12 @@ vibecoder agent history PROJECT AGENT [--limit N] [--before TURN_ID] [--verbose]
 vibecoder agent history PROJECT AGENT [--json|--format markdown] [--all]
 ```
 
+`agent show` incluye el último lease y generación, worker de la ejecución
+actual, handles nativos históricos y última decisión `INITIAL`, `RESUME` o
+`RECONSTRUCT`. No expresa afinidad: el worker se elige antes de consultar
+handles. Los turnos históricos incluyen lease, fencing, modo, handle y
+manifiesto cuando existan.
+
 `--limit` selecciona entre 1 y 100 turnos completos. `--before` continúa desde
 un turno anterior y `--all` recorre todas las páginas con el cursor máximo de
 la primera consulta. JSON emite el formato versionado sin diagnósticos en

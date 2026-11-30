@@ -12,12 +12,16 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
-from .domain import (AgentExecutionProfile, ExecutionOutcome, ExecutionState,
+from .domain import (ExecutionOutcome, ExecutionState,
                      PluginCapability, ProviderExecution, ProviderSession,
                      ProviderSessionStatus, Worker, WorkerStatus)
 from .errors import ConflictError, InvalidTransition, NotFoundError, OperationError
 from .github_identity import utc_now
 from .history import HistoryService
+from .hybrid_sessions import (AgentLeaseService, ContextReconstructor,
+                              ContinuityService, InstructionResolver,
+                              NativeSessionService)
+from .agent_service import AgentService
 from .plugin_registry import PluginRegistry, RegisteredPlugin
 from .resolution import ResourceResolver
 from .selection import WorkerSelection, select_worker
@@ -125,6 +129,7 @@ class WorkerService:
         self.repository.execute("UPDATE workers SET active_executions=(SELECT count(*) FROM provider_executions e WHERE e.worker_id=workers.id AND e.state IN ('PENDING','RUNNING')),updated_at=?", (now,))
         self.repository.execute("UPDATE worker_authentication_operations SET status='INTERRUPTED',error_category='DAEMON_RESTART',updated_at=? WHERE status='RUNNING'", (now,))
         HistoryService(self.repository).recover_interrupted()
+        AgentLeaseService(self.repository).recover_interrupted()
         for row in self.repository.query_all("SELECT id,public_json FROM worker_authentication_operations"):
             try: public = json.loads(row["public_json"])
             except (TypeError, ValueError): public = {}
@@ -273,10 +278,131 @@ class WorkerService:
         self._probe_record(item["id"], self.get(item["id"])["status"], capabilities, None)
         return self.get(item["id"])
 
-    def select(self, agent: AgentExecutionProfile, sessions: tuple[ProviderSession, ...] = (),
-               previous_execution: ProviderExecution | None = None) -> WorkerSelection:
-        return select_worker(agent, [self._domain(x) for x in self.list()], sessions=sessions,
-                             previous_execution=previous_execution)
+    def select(self, *, required_capabilities: frozenset[PluginCapability] = frozenset()) -> WorkerSelection:
+        return select_worker([self._domain(x) for x in self.list()],
+                             required_capabilities=required_capabilities)
+
+    def execute_agent(self, *, agent_id: str, project_id: str, purpose: str,
+                      idempotency_key: str, instructions: str,
+                      workspace_id: str | None = None, mode: str = "success",
+                      history_context: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Common productive path: lease, neutral selection, continuity, fenced execution."""
+        existing = self.repository.query_one(
+            "SELECT * FROM provider_executions WHERE idempotency_key=?", (idempotency_key,))
+        if existing:
+            return existing
+        context = dict(history_context or {})
+        leases = AgentLeaseService(self.repository)
+        lease = leases.acquire(agent_id, operation_type=purpose,
+            operation_key=str(context.get("conversation_key") or idempotency_key),
+            attempt_id=context.get("attempt_id"))
+        token, generation = str(lease["lease_token"]), int(lease["generation"])
+        try:
+            worker = self.select().worker
+            lease = leases.assign(str(lease["id"]), token, generation, worker.id)
+        except Exception:
+            leases.finish(str(lease["id"]), token, generation, outcome="FAILED",
+                          reason="WORKER_SELECTION_FAILED")
+            raise
+        workspace = self.repository.query_one("SELECT path,base_sha FROM workspaces WHERE id=?", (workspace_id,)) if workspace_id else None
+        if workspace is None:
+            workspace = self.repository.query_one(
+                "SELECT path,base_sha FROM workspaces WHERE project_id=? AND purpose='PROJECT'", (project_id,))
+        try:
+            agent = AgentService(self.repository).get(agent_id)
+            compatibility = json.dumps({"provider": worker.plugin_id, "plugin_version": worker.plugin_version,
+                "policy": self.get(worker.id)["approval_policy"]}, sort_keys=True, separators=(",", ":"))
+            compatibility_digest = __import__("hashlib").sha256(compatibility.encode()).hexdigest()
+            policy_digest = __import__("hashlib").sha256(json.dumps({
+                "purpose": purpose, "plan_revision_id": context.get("plan_revision_id"),
+                "issue_number": context.get("issue_number"), "task_id": context.get("task_id")},
+                sort_keys=True,separators=(",", ":")).encode()).hexdigest()
+            cursor = int(self.repository.query_one(
+                "SELECT COALESCE(max(agent_sequence),0)n FROM agent_history_events WHERE agent_id=?", (agent_id,))["n"])
+            if workspace:
+                resolved = InstructionResolver().resolve(Path(str(workspace["path"])), agent.identifier)
+                instruction_digest = __import__("hashlib").sha256(json.dumps(
+                    {k:{x:y for x,y in v.items() if x != "content"} for k,v in resolved.items()},
+                    sort_keys=True,separators=(",", ":")).encode()).hexdigest()
+            else:
+                instruction_digest = __import__("hashlib").sha256(b"NO_AUTHORIZED_WORKSPACE").hexdigest()
+            validity = NativeSessionService.validity_digest(agent_id=agent_id,
+                revision=agent.current_revision, history_cursor=cursor,
+                instruction_digest=instruction_digest, compatibility_digest=compatibility_digest,
+                policy_digest=policy_digest)
+            handle = NativeSessionService(self.repository).reusable(agent_id=agent_id,
+                worker_id=worker.id, history_cursor=cursor, revision=agent.current_revision,
+                validity_digest=validity, compatibility_digest=compatibility_digest)
+            manifest = None
+            if handle:
+                session = self.repository.query_one("""SELECT * FROM provider_sessions
+                    WHERE agent_id=? AND worker_id=? AND provider_reference=? AND status='ACTIVE'
+                    ORDER BY created_at DESC LIMIT 1""", (agent_id, worker.id, handle["native_reference"]))
+                if not session:
+                    NativeSessionService(self.repository).invalidate(str(handle["id"]), reason="SESSION_RECORD_MISSING")
+                    handle = None
+                else:
+                    try:
+                        self.continue_session(str(session["id"]))
+                    except (ConflictError, OperationError):
+                        # Local capability/state rejection occurs before a
+                        # provider turn and is therefore safe to reconstruct.
+                        NativeSessionService(self.repository).invalidate(
+                            str(handle["id"]), reason="RESUMPTION_UNSUPPORTED")
+                        handle = None
+            if not handle:
+                if not workspace:
+                    raise ConflictError("no existe un workspace autorizado para reconstruir el contexto")
+                manifest = ContextReconstructor(self.repository).build(
+                    lease_id=str(lease["id"]), token=token, generation=generation,
+                    workspace=Path(str(workspace["path"])), operation={
+                        "purpose": purpose, "objective": instructions,
+                        "issue_number": context.get("issue_number"),
+                        "task_id": context.get("task_id"), "attempt_id": context.get("attempt_id")},
+                    git_references={"base_sha": workspace.get("base_sha")})
+                instructions = str(manifest["context"]) + "\n\nCURRENT_OPERATION\n" + instructions
+                session = self.create_session(project_id, agent_id, purpose,
+                    str(manifest["context_digest"]), worker.id, workspace_id)
+            decision = ContinuityService(self.repository).decide(
+                lease_id=str(lease["id"]), token=token, generation=generation,
+                history_cursor=cursor, revision=agent.current_revision,
+                validity_digest=validity, compatibility_digest=compatibility_digest,
+                manifest_id=str(manifest["manifest_id"]) if manifest else None,
+                initial=cursor == 0)
+            context.update({"lease_id": lease["id"], "fencing_generation": generation,
+                "lease_token": token, "continuity_mode": decision["mode"],
+                "native_handle_id": decision.get("handle_id"),
+                "reconstruction_manifest_id": decision.get("manifest_id")})
+            execution = self.execute(str(session["id"]), idempotency_key, instructions,
+                mode=mode, history_context=context, lease_authorization=(str(lease["id"]), token, generation))
+            outcome = str(execution.get("outcome") or "UNKNOWN")
+            if outcome != "UNKNOWN":
+                updated_cursor = int(self.repository.query_one(
+                    "SELECT COALESCE(max(agent_sequence),0)n FROM agent_history_events WHERE agent_id=?", (agent_id,))["n"])
+                session_now = self.repository.query_one("SELECT provider_reference FROM provider_sessions WHERE id=?", (session["id"],))
+                if session_now and session_now.get("provider_reference"):
+                    new_validity = NativeSessionService.validity_digest(agent_id=agent_id,
+                        revision=agent.current_revision, history_cursor=updated_cursor,
+                        instruction_digest=instruction_digest, compatibility_digest=compatibility_digest,
+                        policy_digest=policy_digest)
+                    NativeSessionService(self.repository).record(lease_id=str(lease["id"]), token=token,
+                        generation=generation, provider=worker.plugin_id,
+                        native_reference=str(session_now["provider_reference"]), history_cursor=updated_cursor,
+                        validity_digest=new_validity, compatibility_digest=compatibility_digest,
+                        provenance={"execution_id": execution["id"], "mode": decision["mode"]})
+            leases.finish(str(lease["id"]), token, generation, outcome=outcome,
+                          reason=f"PROVIDER_{outcome}")
+            return execution
+        except Exception:
+            current = leases.get(str(lease["id"]))
+            if current["status"] in {"RESERVED", "ACTIVE"}:
+                # Once a provider execution is bound, absence of a terminal
+                # result is ambiguous.  Prelaunch failures are safe to release.
+                ambiguous = bool(current.get("provider_execution_id"))
+                leases.finish(str(lease["id"]), token, generation,
+                    outcome="UNKNOWN" if ambiguous else "FAILED",
+                    reason="HYBRID_EXECUTION_EXCEPTION")
+            raise
 
     def create_session(self, project_id: str, agent_id: str, purpose: str, context_hash: str,
                        worker_query: str, workspace_id: str | None = None) -> dict[str, Any]:
@@ -313,7 +439,8 @@ class WorkerService:
 
     def execute(self, session_id: str, idempotency_key: str, instructions: str,
                 *, mode: str = "success", approval_timeout: int = 300,
-                history_context: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                history_context: Mapping[str, Any] | None = None,
+                lease_authorization: tuple[str, str, int] | None = None) -> dict[str, Any]:
         existing = self.repository.query_one("SELECT * FROM provider_executions WHERE idempotency_key=?", (idempotency_key,))
         if existing: return existing
         session = self.repository.query_one("SELECT * FROM provider_sessions WHERE id=?", (session_id,))
@@ -339,10 +466,18 @@ class WorkerService:
                 provider=str(item["plugin_id"]),prompt=instructions,
                 requested_model=context.get("requested_model"),issue_number=context.get("issue_number"),
                 plan_revision_id=context.get("plan_revision_id"),task_id=context.get("task_id"),
-                attempt_id=context.get("attempt_id"),execution_id=execution_id)
+                attempt_id=context.get("attempt_id"),execution_id=execution_id,
+                lease_id=context.get("lease_id"),fencing_generation=context.get("fencing_generation"),
+                continuity_mode=context.get("continuity_mode"),native_handle_id=context.get("native_handle_id"),
+                reconstruction_manifest_id=context.get("reconstruction_manifest_id"))
             self.repository.execute("INSERT INTO provider_executions VALUES(?,?,?,?,'RUNNING',NULL,NULL,NULL,'{}','{}',?,?)",
                 (execution_id, session_id, item["id"], idempotency_key, now, now))
             self.repository.execute("UPDATE workers SET active_executions=active_executions+1,updated_at=? WHERE id=?", (now, item["id"]))
+            if lease_authorization:
+                lease_id, lease_token, generation = lease_authorization
+                AgentLeaseService(self.repository).assert_fence(lease_id, lease_token, generation,
+                    worker_id=str(item["id"]))
+                AgentLeaseService(self.repository).bind_execution(lease_id, lease_token, generation, execution_id)
         try:
             result = self.launcher.invoke(spec, runtime_request(spec, "execute", {"execution_id": execution_id,
                 "session_id": session_id, "session_reference": session["provider_reference"],
@@ -354,6 +489,9 @@ class WorkerService:
             outcome = ExecutionOutcome(str(result["outcome"]))
             category = result.get("error_category")
             for index,event in enumerate(result.get("history_events",())):
+                if lease_authorization:
+                    AgentLeaseService(self.repository).assert_fence(*lease_authorization,
+                        worker_id=str(item["id"]), execution_id=execution_id)
                 if not isinstance(event,Mapping): continue
                 event_type=str(event.get("type","UNKNOWN_EVENT"))
                 if event_type=="METRICS":
@@ -371,6 +509,9 @@ class WorkerService:
                        else ExecutionOutcome.UNKNOWN)
             result = {}
         with self.repository.transaction():
+            if lease_authorization:
+                AgentLeaseService(self.repository).assert_fence(*lease_authorization,
+                    worker_id=str(item["id"]), execution_id=execution_id)
             current = self.repository.query_one("SELECT state FROM provider_executions WHERE id=?", (execution_id,))
             if not current or current["state"] != "RUNNING":
                 return self.repository.query_one("SELECT * FROM provider_executions WHERE id=?", (execution_id,)) or {}

@@ -66,7 +66,7 @@ class ControlServiceTests(unittest.TestCase):
 
     def test_doctor_and_unknown_operation(self):
         doctor = self.service.dispatch("doctor", {}, self.other)
-        self.assertEqual(doctor["schema_version"], 3)
+        self.assertEqual(doctor["schema_version"], 4)
         self.assertEqual(doctor["database_integrity"], ["ok"])
         with self.assertRaises(UnknownOperation):
             self.service.dispatch("shell", {}, self.admin)

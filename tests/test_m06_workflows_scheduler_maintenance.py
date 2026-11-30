@@ -12,6 +12,7 @@ from vibecoder.scheduler_v1 import PersistentScheduler
 from vibecoder.sqlite import SQLiteRepository
 from vibecoder.workflows_v1 import WorkflowService
 from vibecoder.errors import RetryDeferred
+from vibecoder.hybrid_sessions import AgentBusyError
 
 
 class Identity:
@@ -49,7 +50,10 @@ class Workers:
         plan={"tasks":[{"id":"implement","title":"Implement","description":"Implement feature","agent":"implementer","dependencies":[],"acceptance":["tests pass"]}]}
         execution="execution-"+key.replace(":","-");now="2026-01-01T00:00:00+00:00"
         self.repo.execute("INSERT OR IGNORE INTO provider_executions VALUES(?,?, 'worker',?,'FINISHED','SUCCEEDED',NULL,NULL,?,'{}',?,?)",(execution,session_id,key,json.dumps({"text":json.dumps(plan)}),now,now))
-        return {"id":execution,"outcome":"SUCCEEDED","result_json":json.dumps({"text":json.dumps(plan)})}
+        return {"id":execution,"session_id":session_id,"outcome":"SUCCEEDED","result_json":json.dumps({"text":json.dumps(plan)})}
+    def execute_agent(self,*,agent_id,project_id,purpose,idempotency_key,instructions,workspace_id=None,**kwargs):
+        session=self.create_session(project_id,agent_id,purpose,"hybrid", "worker",workspace_id)
+        return self.execute(session["id"],idempotency_key,instructions,**kwargs)
 
 class OfflineWorkflow(WorkflowService):
     def _push(self,path,branch,token): return None
@@ -81,6 +85,16 @@ class M06WorkflowTests(unittest.TestCase):
         scheduler=PersistentScheduler(self.repo,self.service);scheduler.ensure_poll_jobs();self.assertIsNotNone(scheduler.cycle())
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         self.assertIsNone(scheduler.cycle())
+
+    def test_scheduler_keeps_agent_contention_pending_without_provider_work(self):
+        class Busy:
+            def poll(inner, project_id): raise AgentBusyError("busy")
+        scheduler=PersistentScheduler(self.repo,Busy());scheduler.ensure_poll_jobs()
+        result=scheduler.cycle()
+        self.assertEqual(result["state"],"PENDING")
+        job=self.repo.query_one("SELECT state FROM scheduled_jobs WHERE id=?",(result["job_id"],))
+        self.assertEqual(job["state"],"PENDING")
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM provider_executions")["n"],0)
     def test_plan_task_ids_are_canonicalized_without_losing_dependencies(self):
         value={"tasks":[
             {"id":"T1","title":"One","description":"First","agent":"main","dependencies":[],"acceptance":["ok"]},
@@ -221,7 +235,7 @@ class M06WorkflowTests(unittest.TestCase):
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])
-        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],3)
+        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],4)
         self.repo.execute("INSERT INTO audit_events VALUES('after','test','test','test',NULL,'SUCCEEDED','{}',?)",(now,))
         restored=service.restore(created["id"],"test");self.assertTrue(restored["recovery_barrier"])
         self.assertIsNone(self.repo.query_one("SELECT 1 FROM audit_events WHERE id='after'"))

@@ -165,11 +165,9 @@ class WorkflowService:
         issue = self._issue(issue_id); project = self._project(str(issue["project_id"])); agent = self._ensure_agent(project["id"], "main", "orquestador principal")
         messages = self.repository.query_all("SELECT body FROM authorized_messages WHERE issue_id=? ORDER BY created_at,id", (issue_id,))
         prompt = "Genera un plan de implementación. Devuelve únicamente JSON: {\"tasks\":[{\"id\",\"title\",\"description\",\"agent\",\"dependencies\",\"acceptance\"}]}. Entradas autorizadas:\n" + "\n".join(str(x["body"]) for x in messages)
-        worker = self._ready_worker()
-        session = self.workers.create_session(project["id"], agent, "PLAN", hashlib.sha256(prompt.encode()).hexdigest(), str(worker["id"]))
         attempt = self._begin_attempt("PLAN", issue_id, "scheduler")
-        execution = self.workers.execute(str(session["id"]),
-            f"plan:{issue_id}:attempt:{attempt['attempt_number']}", prompt,
+        execution = self.workers.execute_agent(agent_id=agent, project_id=str(project["id"]), purpose="PLAN",
+            idempotency_key=f"plan:{issue_id}:attempt:{attempt['attempt_number']}", instructions=prompt,
             history_context={"conversation_key":f"issue:{issue_id}:planning","operation_type":"PLAN",
                 "issue_number":int(issue["issue_number"]),"attempt_id":str(attempt["id"])})
         self.repository.execute("UPDATE workflow_attempts SET provider_execution_id=?,updated_at=? WHERE id=?",
@@ -287,15 +285,16 @@ class WorkflowService:
             self._git(destination,"remote","set-url","origin",f"https://github.com/{task['canonical_name']}.git")
         if not self.repository.query_one("SELECT 1 FROM workspaces WHERE id=?",(workspace_id,)):
             self.repository.execute("INSERT INTO workspaces VALUES(?,?,?,?,?,?,?,?,?)",(workspace_id,task["project_id"],"TASK",str(destination),task["base_branch"],start_sha,"READY",now,now))
-        worker=self._ready_worker(); prompt=f"Implementa exclusivamente la tarea {task['logical_id']}: {task['description']}. Criterios: {task['acceptance_json']}. Trabaja en el workspace asignado. No uses GitHub, no hagas push ni merge."
-        session=self.workers.create_session(str(task["project_id"]),str(task["agent_id"]),"TASK",hashlib.sha256(prompt.encode()).hexdigest(),str(worker["id"]),workspace_id)
-        self.repository.execute("UPDATE task_runs SET workspace_id=?,session_id=?,status='RUNNING',updated_at=? WHERE id=?",(workspace_id,session["id"],utc_now(),run_id));self.repository.execute("UPDATE workflow_attempts SET workspace_id=?,session_id=?,updated_at=? WHERE id=?",(workspace_id,session["id"],utc_now(),attempt["id"]));self.repository.execute("UPDATE tasks SET status='RUNNING',updated_at=? WHERE id=?",(utc_now(),task_id))
-        execution=self.workers.execute(str(session["id"]),f"task:{task_id}:attempt:{attempt['attempt_number']}",prompt,
+        prompt=f"Implementa exclusivamente la tarea {task['logical_id']}: {task['description']}. Criterios: {task['acceptance_json']}. Trabaja en el workspace asignado. No uses GitHub, no hagas push ni merge."
+        self.repository.execute("UPDATE task_runs SET workspace_id=?,status='RUNNING',updated_at=? WHERE id=?",(workspace_id,utc_now(),run_id));self.repository.execute("UPDATE workflow_attempts SET workspace_id=?,updated_at=? WHERE id=?",(workspace_id,utc_now(),attempt["id"]));self.repository.execute("UPDATE tasks SET status='RUNNING',updated_at=? WHERE id=?",(utc_now(),task_id))
+        execution=self.workers.execute_agent(agent_id=str(task["agent_id"]),project_id=str(task["project_id"]),purpose="TASK",
+            idempotency_key=f"task:{task_id}:attempt:{attempt['attempt_number']}",instructions=prompt,workspace_id=workspace_id,
             history_context={"conversation_key":f"task:{task_id}","operation_type":"TASK",
                 "issue_number":int(task["issue_number"]),"plan_revision_id":str(task["plan_revision_id"]),
                 "task_id":task_id,"attempt_id":str(attempt["id"])})
-        self.repository.execute("UPDATE task_runs SET execution_id=?,updated_at=? WHERE id=?",(execution["id"],utc_now(),run_id))
-        self.repository.execute("UPDATE workflow_attempts SET provider_execution_id=?,updated_at=? WHERE id=?",(execution["id"],utc_now(),attempt["id"]))
+        session_id=execution["session_id"]
+        self.repository.execute("UPDATE task_runs SET session_id=?,execution_id=?,updated_at=? WHERE id=?",(session_id,execution["id"],utc_now(),run_id))
+        self.repository.execute("UPDATE workflow_attempts SET session_id=?,provider_execution_id=?,updated_at=? WHERE id=?",(session_id,execution["id"],utc_now(),attempt["id"]))
         if execution.get("outcome")=="UNKNOWN":
             self._finish_attempt(attempt,"UNKNOWN","AMBIGUOUS",str(execution.get("error_category") or "") or None)
             self.repository.execute("UPDATE task_runs SET status='UNKNOWN',updated_at=? WHERE id=?",(utc_now(),run_id));self.repository.execute("UPDATE tasks SET status='BLOCKED',updated_at=? WHERE id=?",(utc_now(),task_id));self._barrier(f"ejecución de tarea incierta {execution['id']}");return self.repository.query_one("SELECT * FROM task_runs WHERE id=?",(run_id,)) or {}
@@ -337,11 +336,12 @@ class WorkflowService:
     def apply_correction(self, review_id: str) -> dict[str, Any]:
         # Review text is already authorized and filtered by poll(). Reuse the
         # original task session/workspace, never an untrusted GitHub identity.
-        row=self.repository.query_one("SELECT rv.*,pr.task_id,pr.head_ref,tr.session_id,tr.workspace_id,tr.result_sha,w.path FROM review_events rv JOIN pull_requests pr ON pr.id=rv.pull_request_id JOIN task_runs tr ON tr.task_id=pr.task_id JOIN workspaces w ON w.id=tr.workspace_id WHERE rv.id=?",(review_id,))
+        row=self.repository.query_one("SELECT rv.*,pr.task_id,pr.head_ref,tr.session_id,tr.workspace_id,tr.result_sha,w.path,t.agent_id,i.project_id FROM review_events rv JOIN pull_requests pr ON pr.id=rv.pull_request_id JOIN task_runs tr ON tr.task_id=pr.task_id JOIN tasks t ON t.id=pr.task_id JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN issue_workflows i ON i.id=p.issue_id JOIN workspaces w ON w.id=tr.workspace_id WHERE rv.id=?",(review_id,))
         if not row:raise NotFoundError("revisión no encontrada")
         existing=self.repository.query_one("SELECT * FROM corrections WHERE source_review_id=?",(review_id,))
         if existing and existing["status"]=="SUCCEEDED":return existing
-        execution=self.workers.execute(str(row["session_id"]),f"correction:{review_id}",f"Aplica únicamente este feedback autorizado de revisión: {row['body']}. No publiques ni hagas merge.",
+        execution=self.workers.execute_agent(agent_id=str(row["agent_id"]),project_id=str(row["project_id"]),purpose="CORRECTION",
+            idempotency_key=f"correction:{review_id}",instructions=f"Aplica únicamente este feedback autorizado de revisión: {row['body']}. No publiques ni hagas merge.",workspace_id=str(row["workspace_id"]),
             history_context={"conversation_key":f"task:{row['task_id']}","operation_type":"CORRECTION",
                 "task_id":str(row["task_id"])})
         if execution.get("outcome")=="UNKNOWN":self._barrier(f"corrección incierta {execution['id']}");raise ConflictError("corrección UNKNOWN")
@@ -567,10 +567,6 @@ class WorkflowService:
         for task in data["tasks"]:lines += [f"- **{task['id']} — {task['title']}**: {task['description']}"]
         lines += ["",f"Para aprobar exactamente esta revisión:",f"`/vibecoder approve {plan['canonical_hash']}`","",f"{MARKER}{plan['id']} -->"]
         return "\n".join(lines)
-    def _ready_worker(self):
-        rows=self.workers.list(); ready=sorted((x for x in rows if x["status"]=="READY" and int(x["active_executions"])<int(x["concurrency_limit"])),key=lambda x:(str(x["name"]).casefold(),str(x["id"])))
-        if not ready:raise ConflictError("no hay un worker READY disponible")
-        return ready[0]
     def _task_branch(self,issue,logical):
         value=f"vibecoder/issue-{issue}/{logical}";return value[:120]
     def _git(self,path,*args):

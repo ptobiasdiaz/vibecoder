@@ -323,27 +323,26 @@ vibecoder workflow status
 vibecoder job list
 ```
 
-Un Issue autorizado nuevo programa automáticamente la generación del plan. Si
-quiere solicitar expresamente otra revisión, publique en el Issue:
+Active la conversación añadiendo `vibecoder:active` al Issue. Después puede
+solicitar naturalmente el plan o una revisión, por ejemplo:
 
 ```text
-/vibecoder plan
+Prepara un plan para implementar este cambio.
 ```
 
 ### 10.2 Revisar y aprobar el plan
 
-Vibecoder publica un comentario con la revisión, las tareas, el JSON canónico,
-el SHA-256 y el comando exacto. Compruebe que el plan describe únicamente el
-cambio pedido. Para aprobarlo, una persona autorizada debe publicar en el mismo
-Issue:
+Vibecoder publica un comentario con la revisión, las tareas y el SHA-256.
+Compruebe que describe únicamente el cambio pedido. Para aprobarlo, una persona
+autorizada debe añadir al mismo Issue:
 
 ```text
-/vibecoder approve HASH_DE_64_CARACTERES
+vibecoder:approve
 ```
 
-Copie el hash del comentario actual. Un hash incorrecto, una revisión obsoleta
-o un usuario no autorizado no materializa tareas. No se ejecuta nada antes de
-esta aprobación.
+La acción queda vinculada al digest de la revisión publicada. Una revisión
+obsoleta, una acción prematura o un usuario no autorizado no materializa tareas.
+No se ejecuta nada antes de esta aprobación.
 
 ### 10.3 Observar la ejecución
 
@@ -443,7 +442,7 @@ automáticamente.
 | GitHub 403 | Permiso u organización | CLI y journald | Revise permisos y aprobación organizativa |
 | Repositorio inaccesible/404 | No existe o está fuera del PAT | `vibecoder project add`; `github status` | Inclúyalo en el alcance del PAT |
 | No aparece plan | Autor no autorizado o polling pendiente | `project PROYECTO users`; `workflow status`; `job list` | Autorice al usuario o fuerce `workflow poll PROYECTO` |
-| Plan pendiente | Falta aprobación exacta | Comentario de plan en GitHub | Publique `/vibecoder approve HASH` |
+| Plan pendiente | Falta aprobación exacta | Comentario de plan en GitHub | Añada `vibecoder:approve` |
 | Tarea no comienza | Dependencia, pausa o barrera | `job list`; `status`; `maintenance status` | Resuelva la causa; no fuerce estados |
 | Codex no escribe | Sandbox, UID o permisos del workspace | `worker status`; `journalctl -u vibecoder` | Verifique el worker; no use `chmod 777` |
 | Ejecución UNKNOWN | Resultado externo incierto | `maintenance status`; `job list` | Reconcile evidencia; no repita la inferencia |

@@ -25,9 +25,13 @@ class Identity:
 
 class API:
     def __init__(self):
-        self.issue_body="How does rendering work?";self.comments_data=[];self.posted=[];self.next_id=500
-    def issues(self,token,repository):return [{"id":101,"number":1,"user":{"id":7},"body":self.issue_body,"created_at":NOW,"updated_at":NOW}]
+        self.issue_body="How does rendering work?";self.comments_data=[];self.posted=[];self.next_id=500;self.labels={"vibecoder:active"};self.events_data=[{"id":1,"event":"labeled","label":{"name":"vibecoder:active"},"actor":{"id":7},"created_at":NOW}]
+    def issues(self,token,repository):return [{"id":101,"number":1,"user":{"id":7},"body":self.issue_body,"labels":[{"name":x} for x in sorted(self.labels)],"created_at":NOW,"updated_at":NOW}]
     def comments(self,token,repository,number):return list(self.comments_data)+list(self.posted)
+    def issue_events(self,*args):return list(self.events_data)
+    def ensure_label(self,t,r,n,c,d):return {"id":n,"name":n,"color":c,"description":d}
+    def add_label(self,t,r,i,n):self.labels.add(n)
+    def remove_label(self,t,r,i,n):self.labels.discard(n)
     def post_comment(self,token,repository,issue_number,body):
         self.next_id+=1;item={"id":self.next_id,"user":{"id":7},"body":body,"created_at":NOW,"updated_at":NOW};self.posted.append(item);return item
     def pull_request(self,*a,**k):return {"merged":False}
@@ -137,7 +141,7 @@ class NaturalConversationTests(unittest.TestCase):
             original(*args);raise OSError("lost response")
         self.api.post_comment=ambiguous
         with self.assertRaises(OSError):self.service.publish_conversation(request)
-        self.assertEqual(len(self.workers.calls),1);self.api.post_comment=original;result=self.service.reconcile_unknown();self.assertEqual(result["confirmed"],1);self.assertEqual(len(self.api.posted),1);self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"COMPLETED")
+        self.assertEqual(len(self.workers.calls),1);self.api.post_comment=original;result=self.service.reconcile_unknown();self.assertEqual(result["confirmed"],1);self.assertEqual(sum("vibecoder:conversation:" in x["body"] for x in self.api.posted),1);self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"COMPLETED")
 
     def test_backup_contains_pending_and_completed_conversation_state(self):
         request=self.ingest();self.workers.push({"version":1,"intent":"ANSWER","response":"Persist me"});self.service.interpret_message(request);self.service.publish_conversation(request);self.repo.execute("INSERT INTO operational_pauses VALUES('pause','GLOBAL',NULL,'ALL','backup','test',?,NULL)",(NOW,));state=Path(self.temp.name);maintenance=MaintenanceService(self.repo,state,state/"backups");backup=maintenance.create_backup("test");copy=sqlite3.connect(Path(backup["path"])/"vibecoder.db")

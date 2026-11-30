@@ -11,7 +11,7 @@ repository scope nor write access.
 |---|---|---|
 | Metadata | Read | repository identity, default branch and repository metadata |
 | Contents | Read and write | branches/commits and Git clone, fetch and push over HTTPS |
-| Issues | Read and write | Issues, issue comments, events and labels |
+| Issues | Read and write | Issues, comentarios, timeline de eventos y creación/actualización/asignación/retirada de labels |
 | Pull requests | Read and write | PR creation/status, reviews and line comments |
 | Workflows | Write, conditional | only if an authorised task modifies `.github/workflows/` |
 

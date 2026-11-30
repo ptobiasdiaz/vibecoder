@@ -20,6 +20,7 @@ import httpx
 from .agent_service import AgentService
 from .errors import ConflictError, NotFoundError, OperationError
 from .github_identity import GitHubFailureCategory, GitHubVerificationError, utc_now
+from .github_labels import LABELS
 from .git_local import parse_github_remote
 from .resolution import ResourceResolver
 from .sqlite import SQLiteRepository
@@ -50,6 +51,7 @@ class GitHubProjectAPI(Protocol):
     def repository(self, token: str, canonical_name: str) -> RemoteRepository: ...
     def branch_sha(self, token: str, canonical_name: str, branch: str) -> str: ...
     def user(self, token: str, login: str) -> RemoteUser: ...
+    def ensure_label(self, token: str, canonical_name: str, name: str, color: str, description: str) -> Mapping[str, Any]: ...
 
 
 class HttpGitHubProjectAPI:
@@ -84,6 +86,17 @@ class HttpGitHubProjectAPI:
         except (KeyError, TypeError, ValueError) as exc:
             raise GitHubVerificationError(GitHubFailureCategory.UNEXPECTED_RESPONSE,
                                            "GitHub devolvió una identidad de usuario inesperada") from exc
+
+    def ensure_label(self, token: str, canonical_name: str, name: str, color: str, description: str) -> Mapping[str, Any]:
+        headers={"Accept":"application/vnd.github+json","Authorization":f"Bearer {token}","X-GitHub-Api-Version":"2022-11-28","User-Agent":"vibecoder/0.0.1"};base=f"/repos/{quote(canonical_name,safe='/')}/labels";path=f"{base}/{quote(name,safe='')}"
+        with httpx.Client(base_url=self.api_url,headers=headers,timeout=self.timeout,transport=self.transport) as client:
+            response=client.get(path)
+            if response.status_code==404:response=client.post(base,json={"name":name,"color":color,"description":description})
+            elif response.status_code==200:
+                value=response.json()
+                if str(value.get("color","")).upper()!=color or str(value.get("description") or "")!=description:response=client.patch(path,json={"new_name":name,"color":color,"description":description})
+            if response.status_code not in {200,201}:raise GitHubVerificationError(GitHubFailureCategory.ACCESS_DENIED if response.status_code==403 else GitHubFailureCategory.GITHUB_ERROR,"no se pudo aprovisionar el catálogo de etiquetas",status_code=response.status_code)
+            value=response.json();return value if isinstance(value,dict) else {"name":name}
 
     def _get(self, token: str, path: str) -> Mapping[str, Any]:
         headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
@@ -169,6 +182,8 @@ class ProjectService:
         token, identity = self.identity.credential_for_internal_use()
         api = self.api_factory()
         remote = api.repository(token, local["canonical_name"])
+        for label in LABELS:
+            api.ensure_label(token,remote.canonical_name,label.name,label.color,label.description)
         if remote.canonical_name.casefold() != local["canonical_name"].casefold():
             raise ConflictError("GitHub resolvió un repositorio distinto al origin observado")
         selected = branch or remote.default_branch

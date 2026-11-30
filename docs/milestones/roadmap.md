@@ -50,7 +50,7 @@ como optimización posterior a una selección de worker sin afinidad.
 | M07.3 | Reconstrucción de contexto, sesiones híbridas e independencia de workers | Completado offline |
 | M07.4 | Planificación multiagente, ciclo de vida y conocimiento | Completado offline |
 | M07.5 | Conversación natural mediante GitHub Issues | Completado offline |
-| M07.6 | Labels, aprobación, cancelación y reconciliación | Pendiente |
+| M07.6 | Labels, aprobación, cancelación y reconciliación | Completado offline |
 | M07.7 | Eliminación diferida de workers | Pendiente |
 | M07.8 | Nomenclatura de PRs y numeración acumulativa de tareas | Pendiente |
 | M07.9 | Única campaña de validación integral manual de 0.0.2 | Pendiente |

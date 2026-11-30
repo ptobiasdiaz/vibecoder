@@ -25,12 +25,11 @@ from .agent_service import AgentService
 from .conversation import ConversationContract, safe_response
 from .errors import ConflictError, NotFoundError, OperationError, RetryDeferred, ValidationError
 from .github_identity import GitHubVerificationError, GitHubFailureCategory, utc_now
+from .github_labels import BY_NAME, LABELS, STATE_LABELS, aggregate_plan_state
 from .multi_agent_plans import MultiAgentPlanService, canonical_json
 from .sqlite import SQLiteRepository
 
 MARKER = "<!-- vibecoder:plan:"
-APPROVE_RE = re.compile(r"^/vibecoder\s+approve\s+([0-9a-f]{64})\s*$", re.I)
-PLAN_RE = re.compile(r"^/vibecoder\s+plan\s*$", re.I)
 LOGICAL_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 
 
@@ -38,6 +37,10 @@ class GitHubWorkflowAPI(Protocol):
     def issues(self, token: str, repository: str) -> list[Mapping[str, Any]]: ...
     def comments(self, token: str, repository: str, issue_number: int) -> list[Mapping[str, Any]]: ...
     def post_comment(self, token: str, repository: str, issue_number: int, body: str) -> Mapping[str, Any]: ...
+    def issue_events(self, token: str, repository: str, issue_number: int) -> list[Mapping[str, Any]]: ...
+    def ensure_label(self, token: str, repository: str, name: str, color: str, description: str) -> Mapping[str, Any]: ...
+    def add_label(self, token: str, repository: str, issue_number: int, name: str) -> None: ...
+    def remove_label(self, token: str, repository: str, issue_number: int, name: str) -> None: ...
     def create_pull_request(self, token: str, repository: str, *, title: str, head: str, base: str, body: str) -> Mapping[str, Any]: ...
     def find_pull_request(self, token: str, repository: str, *, head: str, base: str) -> Mapping[str, Any] | None: ...
     def pull_request(self, token: str, repository: str, number: int) -> Mapping[str, Any]: ...
@@ -51,13 +54,34 @@ class HttpGitHubWorkflowAPI:
         self.api_url, self.timeout, self.transport = api_url.rstrip("/"), timeout, transport
 
     def issues(self, token: str, repository: str) -> list[Mapping[str, Any]]:
-        return self._pages(token,f"/repos/{quote(repository,safe='/')}/issues",{"state":"open"})
+        return self._pages(token,f"/repos/{quote(repository,safe='/')}/issues",{"state":"all"})
 
     def comments(self, token: str, repository: str, issue_number: int) -> list[Mapping[str, Any]]:
         return self._pages(token,f"/repos/{quote(repository,safe='/')}/issues/{issue_number}/comments",{})
 
     def post_comment(self, token: str, repository: str, issue_number: int, body: str) -> Mapping[str, Any]:
         return self._request(token, "POST", f"/repos/{quote(repository, safe='/')}/issues/{issue_number}/comments", json_body={"body":body})
+
+    def issue_events(self, token: str, repository: str, issue_number: int) -> list[Mapping[str, Any]]:
+        return self._pages(token,f"/repos/{quote(repository,safe='/')}/issues/{issue_number}/events",{})
+
+    def ensure_label(self, token: str, repository: str, name: str, color: str, description: str) -> Mapping[str, Any]:
+        path=f"/repos/{quote(repository,safe='/')}/labels/{quote(name,safe='')}"
+        try:current=self._request(token,"GET",path)
+        except GitHubVerificationError as exc:
+            if exc.category is not GitHubFailureCategory.NOT_FOUND:raise
+            return self._request(token,"POST",f"/repos/{quote(repository,safe='/')}/labels",json_body={"name":name,"color":color,"description":description})
+        if str(current.get("color","")).upper()!=color or str(current.get("description") or "")!=description:
+            return self._request(token,"PATCH",path,json_body={"new_name":name,"color":color,"description":description})
+        return current
+
+    def add_label(self, token: str, repository: str, issue_number: int, name: str) -> None:
+        self._request(token,"POST",f"/repos/{quote(repository,safe='/')}/issues/{issue_number}/labels",json_body={"labels":[name]})
+
+    def remove_label(self, token: str, repository: str, issue_number: int, name: str) -> None:
+        try:self._request(token,"DELETE",f"/repos/{quote(repository,safe='/')}/issues/{issue_number}/labels/{quote(name,safe='')}")
+        except GitHubVerificationError as exc:
+            if exc.category is not GitHubFailureCategory.NOT_FOUND:raise
 
     def create_pull_request(self, token: str, repository: str, *, title: str, head: str, base: str, body: str) -> Mapping[str, Any]:
         return self._request(token, "POST", f"/repos/{quote(repository, safe='/')}/pulls", json_body={"title":title,"head":head,"base":base,"body":body})
@@ -97,7 +121,8 @@ class HttpGitHubWorkflowAPI:
         if response.status_code == 403: raise GitHubVerificationError(GitHubFailureCategory.ACCESS_DENIED, "GitHub denegó la operación", status_code=403, accepted_permissions=accepted)
         if response.status_code == 404: raise GitHubVerificationError(GitHubFailureCategory.NOT_FOUND, "recurso GitHub no encontrado o fuera del alcance del PAT", status_code=404, accepted_permissions=accepted)
         if response.status_code >= 500: raise GitHubVerificationError(GitHubFailureCategory.GITHUB_ERROR, "GitHub no está disponible", status_code=response.status_code)
-        if response.status_code not in {200,201}: raise GitHubVerificationError(GitHubFailureCategory.GITHUB_ERROR, f"GitHub devolvió HTTP {response.status_code}", status_code=response.status_code)
+        if response.status_code not in {200,201,204}: raise GitHubVerificationError(GitHubFailureCategory.GITHUB_ERROR, f"GitHub devolvió HTTP {response.status_code}", status_code=response.status_code)
+        if response.status_code == 204:return {}
         value = response.json()
         if not isinstance(value, (dict, list)): raise OperationError("respuesta GitHub inesperada")
         return value
@@ -130,24 +155,24 @@ class WorkflowService:
     def poll(self, project_id: str) -> dict[str, int]:
         project = self._project(project_id); token, identity = self.identity.credential_for_internal_use(); api = self.api_factory()
         authorized = {int(x["github_user_id"]) for x in self.repository.query_all("SELECT github_user_id FROM project_authorized_users WHERE project_id=?", (project_id,))}
-        counts = {"issues":0,"messages":0,"conversations":0,"discarded":0,"approvals":0,"merges":0}
+        self.provision_labels(project_id,api=api,token=token)
+        counts = {"issues":0,"messages":0,"conversations":0,"discarded":0,"approvals":0,"cancellations":0,"merges":0}
         for item in api.issues(token, project["canonical_name"]):
             if "pull_request" in item: continue
             remote_id, number = int(item["id"]), int(item["number"]); author = int(item["user"]["id"])
             issue_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"github-issue:{remote_id}")); now = str(item.get("created_at") or utc_now())
-            if author not in authorized:
-                counts["discarded"] += self._discard(project_id,"ISSUE",str(remote_id),author,now,"UNAUTHORIZED_AUTHOR")
-                continue
+            observed_names={str(x.get("name")) for x in item.get("labels",[]) if isinstance(x,Mapping)}
+            if author not in authorized and "vibecoder:active" not in observed_names and not self.repository.query_one("SELECT 1 FROM issue_workflows WHERE id=?",(issue_id,)):
+                counts["discarded"] += self._discard(project_id,"ISSUE",str(remote_id),author,now,"UNAUTHORIZED_AUTHOR");continue
             if not self.repository.query_one("SELECT 1 FROM issue_workflows WHERE id=?", (issue_id,)):
                 self.repository.execute("INSERT INTO issue_workflows VALUES(?,?,?,?,?,?,?)", (issue_id,project_id,remote_id,number,"NEW",now,utc_now())); counts["issues"] += 1
-                request=self._ingest_conversation_message(issue_id,project_id,"ISSUE",str(remote_id),author,
-                    str(item.get("body") or ""),now,str(item.get("updated_at") or now))
-                if request:
-                    counts["conversations"]+=1;self._schedule(project_id,"INTERPRET_MESSAGE","conversation_request",request,f"interpret:{request}",20)
-            else:
-                request=self._ensure_conversation_request(issue_id,project_id,"ISSUE",str(remote_id),str(item.get("body") or ""),now,str(item.get("updated_at") or now))
-                if request:
-                    counts["conversations"]+=1;self._schedule(project_id,"INTERPRET_MESSAGE","conversation_request",request,f"interpret:{request}",20)
+            self._ingest_label_events(project,item,issue_id,authorized,api,token,counts)
+            active=self._active_period(issue_id)
+            if author not in authorized:
+                counts["discarded"] += self._discard(project_id,"ISSUE",str(remote_id),author,now,"UNAUTHORIZED_AUTHOR")
+            elif active:
+                request=self._ingest_conversation_message(issue_id,project_id,"ISSUE",str(remote_id),author,str(item.get("body") or ""),now,str(item.get("updated_at") or now))
+                if request:counts["conversations"]+=1;self._schedule(project_id,"INTERPRET_MESSAGE","conversation_request",request,f"interpret:{request}",20)
             seen_comments:set[str]=set()
             for comment in api.comments(token, project["canonical_name"], number):
                 cid, cauthor = str(comment["id"]), int(comment["user"]["id"]); created = str(comment.get("created_at") or utc_now())
@@ -159,28 +184,177 @@ class WorkflowService:
                 # plan marker for reconciliation.  They are output, never new
                 # agent instructions, even though the PAT owner is authorized.
                 if self._is_own_publication(cid,body): continue
-                match = APPROVE_RE.fullmatch(body.strip())
-                # Re-evaluate an exact approval after a crash/rollback.  The
-                # immutable approval row makes this idempotent; ordinary plan
-                # requests are scheduled only on first observation.
-                if match:
-                    self._message(issue_id,"ISSUE_COMMENT",cid,cauthor,body,created);counts["approvals"] += self.approve_plan(issue_id, match.group(1), cauthor, cid)
-                elif PLAN_RE.fullmatch(body.strip()):
-                    inserted=self._message(issue_id,"ISSUE_COMMENT",cid,cauthor,body,created)
-                    if inserted:counts["messages"]+=1;self._schedule(project_id,"GENERATE_PLAN","issue",issue_id,f"plan:{issue_id}:{cid}",50)
-                else:
-                    before=self.repository.query_one("SELECT 1 FROM authorized_messages WHERE remote_kind='ISSUE_COMMENT' AND remote_id=?",(cid,));request=self._ingest_conversation_message(issue_id,project_id,"ISSUE_COMMENT",cid,cauthor,body,created,str(comment.get("updated_at") or created))
+                if active:
+                    before=self.repository.query_one("SELECT id FROM authorized_messages WHERE remote_kind='ISSUE_COMMENT' AND remote_id=?",(cid,));classification=self.repository.query_one("SELECT classification FROM conversation_message_classifications WHERE message_id=?",(before["id"],)) if before else None
+                    historical=created<str(active["activated_at"])
+                    if historical:
+                        inserted=self._message(issue_id,"ISSUE_COMMENT",cid,cauthor,body,created);request=None
+                        if inserted:self._classify_message(cid,"INITIAL_CONTEXT",int(active["generation"]))
+                    else:request=None if classification and classification["classification"] in {"INACTIVE_CONTEXT","INITIAL_CONTEXT"} else self._ingest_conversation_message(issue_id,project_id,"ISSUE_COMMENT",cid,cauthor,body,created,str(comment.get("updated_at") or created))
                     if not before:counts["messages"]+=1
                     if request:
+                        self._classify_message(cid,"ACTIVE_REQUEST",int(active["generation"]))
                         counts["conversations"]+=1;self._schedule(project_id,"INTERPRET_MESSAGE","conversation_request",request,f"interpret:{request}",20)
+                else:
+                    inserted=self._message(issue_id,"ISSUE_COMMENT",cid,cauthor,body,created);counts["messages"]+=inserted
+                    if inserted:self._classify_message(cid,"INACTIVE_CONTEXT",None)
             for pending in self.repository.query_all("""SELECT q.id,m.remote_id FROM conversation_requests q
                     JOIN authorized_messages m ON m.id=q.message_id WHERE q.issue_id=? AND m.remote_kind='ISSUE_COMMENT'
                     AND q.state IN ('PENDING','WAITING_RETRY')""",(issue_id,)):
                 if str(pending["remote_id"]) not in seen_comments:
                     self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='SOURCE_DELETED',updated_at=? WHERE id=?",(utc_now(),pending["id"]))
+            self._process_plan_actions(issue_id,counts,api,token)
+            self.reconcile_issue_labels(issue_id,api=api,token=token,observed=observed_names)
         counts["merges"] += self._poll_pull_requests(project, token, api, authorized)
         now = utc_now(); self.repository.execute("INSERT INTO workflow_cursors VALUES(?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET last_poll_at=excluded.last_poll_at,last_success_at=excluded.last_success_at,last_error=NULL,updated_at=excluded.updated_at", (project_id,now,now,None,now))
         return counts
+
+    def provision_labels(self, project_id: str, *, api: Any | None = None, token: str | None = None) -> int:
+        project=self._project(project_id);api=api or self.api_factory()
+        if token is None:token,_=self.identity.credential_for_internal_use()
+        changed=0
+        for label in LABELS:
+            key=f"github-label:ensure:{project_id}:{label.name}:v1";op=self._external("GITHUB_LABEL_ENSURE","project",project_id,key,canonical_json(label.__dict__))
+            try:remote=api.ensure_label(token,str(project["canonical_name"]),label.name,label.color,label.description)
+            except Exception:self._external_status(op,"UNKNOWN");raise
+            self._external_status(op,"SUCCEEDED",str(remote.get("id") or label.name));changed+=1
+        return changed
+
+    def _ingest_label_events(self,project,item,issue_id,authorized,api,token,counts):
+        events=sorted(api.issue_events(token,str(project["canonical_name"]),int(item["number"])),key=lambda x:(str(x.get("created_at") or ""),int(x.get("id") or 0)))
+        for event in events:
+            kind=str(event.get("event") or "");label=event.get("label") or {};name=str(label.get("name") or "")
+            if kind not in {"labeled","unlabeled"} or name not in {"vibecoder:active","vibecoder:approve","vibecoder:cancel"}:continue
+            remote=str(event.get("id"));actor=int((event.get("actor") or {}).get("id") or 0);created=str(event.get("created_at") or utc_now())
+            if self.repository.query_one("SELECT 1 FROM github_label_events WHERE remote_event_id=?",(remote,)):continue
+            state="PENDING" if actor in authorized else "REJECTED";result=None if state=="PENDING" else "UNAUTHORIZED_ACTOR";eid=str(uuid.uuid4())
+            self.repository.execute("INSERT INTO github_label_events(id,project_id,issue_id,remote_event_id,event_kind,label_name,actor_github_id,remote_created_at,observed_at,processing_state,result,target_plan_revision_id,activation_generation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (eid,project["id"],issue_id,remote,kind,name,actor,created,utc_now(),state,result,None,None))
+            if state=="REJECTED":continue
+            if name=="vibecoder:active":self._apply_activation_event(eid,issue_id,kind,actor,created,api,token,item)
+            elif kind=="labeled":
+                action="APPROVE" if name=="vibecoder:approve" else "CANCEL";self._record_plan_action(eid,issue_id,action,created)
+            else:self.repository.execute("UPDATE github_label_events SET processing_state='PROCESSED',result='ACTION_REMOVED',activation_generation=NULL WHERE id=?",(eid,))
+
+    def _apply_activation_event(self,event_id,issue_id,kind,actor,created,api,token,item):
+        event=self.repository.query_one("SELECT * FROM github_label_events WHERE id=?",(event_id,));active=self._active_period(issue_id)
+        if kind=="labeled":
+            if active:self.repository.execute("UPDATE github_label_events SET processing_state='PROCESSED',result='ALREADY_ACTIVE',activation_generation=? WHERE id=?",(active["generation"],event_id));return
+            generation=int(self.repository.query_one("SELECT coalesce(max(generation),0)+1 n FROM issue_activation_periods WHERE issue_id=?",(issue_id,))["n"])
+            self.repository.execute("INSERT INTO issue_activation_periods VALUES(?,?,?,?,?,?,NULL,NULL,NULL)",(str(uuid.uuid4()),issue_id,generation,event["remote_event_id"],actor,created))
+            self.repository.execute("UPDATE github_label_events SET processing_state='PROCESSED',result='ACTIVATED',activation_generation=? WHERE id=?",(generation,event_id))
+            reactivated=generation>1;text=("La conversación con vibecoder ha sido reactivada. Los comentarios realizados durante el periodo de inactividad se tendrán en cuenta como contexto. Puedes continuar la conversación o formular nuevas solicitudes." if reactivated else "La conversación con vibecoder está activada. Puedes plantear preguntas, discutir alternativas, consultar a los especialistas del proyecto o solicitar un plan de trabajo.")
+            self._publish_notice(issue_id,f"activation:{generation}",text,api,token)
+        else:
+            if not active:self.repository.execute("UPDATE github_label_events SET processing_state='PROCESSED',result='ALREADY_INACTIVE',activation_generation=NULL WHERE id=?",(event_id,));return
+            self.repository.execute("UPDATE issue_activation_periods SET deactivated_event_id=?,deactivated_by=?,deactivated_at=? WHERE id=?",(event["remote_event_id"],actor,created,active["id"]))
+            self.repository.execute("UPDATE github_label_events SET processing_state='PROCESSED',result='DEACTIVATED',activation_generation=? WHERE id=?",(active["generation"],event_id))
+            self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='ISSUE_DEACTIVATED',updated_at=? WHERE issue_id=? AND state IN ('PENDING','WAITING_RETRY','DELEGATION_PENDING')",(utc_now(),issue_id))
+            cycle=self._current_plan(issue_id);suffix=(" La propuesta de plan se conserva, pero no podrá aprobarse mientras la conversación permanezca inactiva." if cycle and cycle["state"]=="PROPOSED" else " El plan aprobado continuará ejecutándose normalmente, incluidas las tareas pendientes, los reintentos y las publicaciones de resultados." if cycle and cycle["state"] in {"MATERIALIZED","CANCELLING"} else " No procesaré nuevas solicitudes conversacionales hasta que vuelvas a añadir la etiqueta `vibecoder:active`.")
+            self._publish_notice(issue_id,f"deactivation:{active['generation']}","La conversación con vibecoder ha sido desactivada."+suffix,api,token)
+
+    def _record_plan_action(self,event_id,issue_id,action,created):
+        event=self.repository.query_one("SELECT * FROM github_label_events WHERE id=?",(event_id,));target=self._published_plan_at(issue_id,created);period=self._active_period(issue_id)
+        if action=="CANCEL" and not target:
+            target=self.repository.query_one("""SELECT p.*,c.plan_id FROM plan_revisions p JOIN plan_revision_cycles c ON c.plan_revision_id=p.id
+                JOIN plan_cycles pc ON pc.id=c.plan_id WHERE p.issue_id=? AND pc.state IN ('PROPOSED','MATERIALIZED','CANCELLING')
+                ORDER BY p.created_at DESC,p.revision DESC LIMIT 1""",(issue_id,))
+        aid=str(uuid.uuid4());state="PENDING";reason=None
+        if not target:state,reason="REJECTED","NO_ELIGIBLE_PUBLISHED_PLAN"
+        elif action=="APPROVE" and not period:state,reason="REJECTED","ISSUE_INACTIVE"
+        self.repository.execute("INSERT INTO plan_label_actions VALUES(?,?,?,?,?,?,?,?,?,?,?)",(aid,event_id,action,target.get("plan_id") if target else None,target.get("id") if target else None,target.get("canonical_hash") if target else None,period.get("generation") if period else None,state,reason,created,utc_now()))
+        self.repository.execute("UPDATE github_label_events SET target_plan_revision_id=?,activation_generation=?,processing_state=?,result=? WHERE id=?",(target.get("id") if target else None,period.get("generation") if period else None,"PENDING" if state=="PENDING" else "REJECTED",reason,event_id))
+
+    def _apply_approval_action(self,event_id,api,token):
+        action=self.repository.query_one("SELECT a.*,e.issue_id,e.actor_github_id,e.remote_event_id,e.remote_created_at FROM plan_label_actions a JOIN github_label_events e ON e.id=a.label_event_id WHERE a.label_event_id=?",(event_id,))
+        if not action or action["state"] in {"APPLIED","REJECTED"}:return 0
+        pending=self.repository.query_one("""SELECT 1 FROM conversation_requests q JOIN authorized_messages m ON m.id=q.message_id
+            WHERE q.issue_id=? AND m.created_at<=? AND q.state IN ('PENDING','RUNNING','WAITING_RETRY','UNKNOWN') LIMIT 1""",(action["issue_id"],action["remote_created_at"]))
+        clarification=self.repository.query_one("""SELECT 1 FROM conversation_interpretations x JOIN conversation_requests q ON q.id=x.request_id
+            JOIN authorized_messages m ON m.id=q.message_id WHERE q.issue_id=? AND m.created_at<=? AND x.intent='CLARIFY' LIMIT 1""",(action["issue_id"],action["remote_created_at"]))
+        if pending or clarification:
+            self.repository.execute("UPDATE plan_label_actions SET state='HELD',reason='PRIOR_MESSAGE_PENDING',updated_at=? WHERE id=?",(utc_now(),action["id"]));self.repository.execute("UPDATE github_label_events SET processing_state='HELD',result='PRIOR_MESSAGE_PENDING' WHERE id=?",(event_id,));return 0
+        cycle=self.repository.query_one("SELECT state FROM plan_cycles WHERE id=?",(action["plan_id"],))
+        if not cycle or cycle["state"]!="PROPOSED":return self._reject_action(action,"PLAN_NOT_APPROVABLE",api,token)
+        superseded=self.repository.query_one("SELECT 1 FROM plan_revision_cycles WHERE plan_revision_id=? AND eligibility<>'ELIGIBLE'",(action["plan_revision_id"],)) or self.repository.query_one("SELECT 1 FROM plan_revision_supersessions WHERE plan_revision_id=?",(action["plan_revision_id"],))
+        if superseded:return self._reject_action(action,"REVISION_SUPERSEDED",api,token)
+        changed=self.approve_plan(str(action["issue_id"]),str(action["plan_digest"]),int(action["actor_github_id"]),str(action["remote_event_id"]))
+        self.repository.execute("UPDATE plan_label_actions SET state='APPLIED',reason=NULL,updated_at=? WHERE id=?",(utc_now(),action["id"]));self.repository.execute("UPDATE github_label_events SET processing_state='PROCESSED',result='APPROVED' WHERE id=?",(event_id,))
+        self.repository.execute("UPDATE plan_cycles SET state='MATERIALIZED',updated_at=? WHERE id=?",(utc_now(),action["plan_id"]));self._consume_action(action,"vibecoder:approve",api,token)
+        self._publish_notice(str(action["issue_id"]),f"approved:{action['plan_revision_id']}",f"El plan revisión {self.repository.query_one('SELECT revision FROM plan_revisions WHERE id=?',(action['plan_revision_id'],))['revision']} ha sido aprobado y materializado. El trabajo autorizado queda disponible para ejecución.",api,token)
+        return changed
+
+    def _process_plan_actions(self,issue_id,counts,api,token):
+        ambiguous=self.repository.query_all("""SELECT e.remote_created_at FROM github_label_events e JOIN plan_label_actions a ON a.label_event_id=e.id
+            WHERE e.issue_id=? AND a.state IN ('PENDING','HELD') GROUP BY e.remote_created_at HAVING count(DISTINCT a.action)>1""",(issue_id,))
+        for group in ambiguous:
+            self.repository.execute("""UPDATE plan_label_actions SET state='AMBIGUOUS',reason='INCOMPATIBLE_ACTION_ORDER',updated_at=?
+                WHERE label_event_id IN (SELECT e.id FROM github_label_events e WHERE e.issue_id=? AND e.remote_created_at=?) AND state IN ('PENDING','HELD')""",(utc_now(),issue_id,group["remote_created_at"]));self.repository.execute("UPDATE github_label_events SET processing_state='AMBIGUOUS',result='INCOMPATIBLE_ACTION_ORDER' WHERE issue_id=? AND remote_created_at=? AND id IN (SELECT label_event_id FROM plan_label_actions)",(issue_id,group["remote_created_at"]))
+        for row in self.repository.query_all("SELECT e.id,a.action FROM github_label_events e JOIN plan_label_actions a ON a.label_event_id=e.id WHERE e.issue_id=? AND a.state IN ('PENDING','HELD') ORDER BY e.remote_created_at,e.remote_event_id",(issue_id,)):
+            if row["action"]=="APPROVE":counts["approvals"]+=self._apply_approval_action(str(row["id"]),api,token)
+            else:counts["cancellations"]+=self._apply_cancel_action(str(row["id"]),api,token)
+
+    def _apply_cancel_action(self,event_id,api,token):
+        action=self.repository.query_one("SELECT a.*,e.issue_id,e.remote_event_id FROM plan_label_actions a JOIN github_label_events e ON e.id=a.label_event_id WHERE a.label_event_id=?",(event_id,))
+        if not action or action["state"] in {"APPLIED","REJECTED"}:return 0
+        if not action["plan_id"]:return self._reject_action(action,"NO_PLAN_TO_CANCEL",api,token)
+        cycle=self.repository.query_one("SELECT * FROM plan_cycles WHERE id=?",(action["plan_id"],))
+        if cycle["state"] in {"CANCELLED","COMPLETED"}:return self._reject_action(action,"PLAN_TERMINAL",api,token)
+        now=utc_now();revision_ids=[r["plan_revision_id"] for r in self.repository.query_all("SELECT plan_revision_id FROM plan_revision_cycles WHERE plan_id=?",(cycle["id"],))]
+        if revision_ids:
+            marks=",".join("?" for _ in revision_ids);self.repository.execute(f"UPDATE tasks SET status='CANCELLED',updated_at=? WHERE plan_revision_id IN ({marks}) AND status IN ('PENDING','WAITING_RETRY','FAILED')",(now,*revision_ids));self.repository.execute(f"UPDATE scheduled_jobs SET state='CANCELLED',updated_at=? WHERE source_type='task' AND source_id IN (SELECT id FROM tasks WHERE plan_revision_id IN ({marks})) AND state='PENDING'",(now,*revision_ids))
+        active=self.repository.query_one("SELECT 1 FROM task_runs tr JOIN tasks t ON t.id=tr.task_id WHERE t.plan_revision_id IN (SELECT plan_revision_id FROM plan_revision_cycles WHERE plan_id=?) AND tr.status IN ('PREPARING','RUNNING','UNKNOWN')",(cycle["id"],))
+        unknown=self.repository.query_one("SELECT 1 FROM recovery_barriers WHERE status='ACTIVE' LIMIT 1")
+        final=not active and not unknown;state="CANCELLED" if final else "CANCELLING";self.repository.execute("UPDATE plan_cycles SET state=?,updated_at=? WHERE id=?",(state,now,cycle["id"]));self.repository.execute("UPDATE plan_label_actions SET state='APPLIED',reason=NULL,updated_at=? WHERE id=?",(now,action["id"]));self.repository.execute("UPDATE github_label_events SET processing_state='PROCESSED',result=? WHERE id=?",(state,event_id));self._consume_action(action,"vibecoder:cancel",api,token)
+        text=("El plan ha sido cancelado por el usuario. Los resultados, commits y PRs existentes se conservan." if final else "El usuario ha solicitado la cancelación del plan. No se iniciarán nuevas tareas. Las operaciones que ya estén en ejecución finalizarán de forma controlada y se reconciliarán sus resultados.")
+        self._publish_notice(str(action["issue_id"]),f"cancel:{action['plan_id']}:{state}",text,api,token);return 1
+
+    def _reject_action(self,action,reason,api,token):
+        self.repository.execute("UPDATE plan_label_actions SET state='REJECTED',reason=?,updated_at=? WHERE id=?",(reason,utc_now(),action["id"]));self.repository.execute("UPDATE github_label_events SET processing_state='REJECTED',result=? WHERE id=?",(reason,action["label_event_id"]));self._consume_action(action,"vibecoder:approve" if action["action"]=="APPROVE" else "vibecoder:cancel",api,token);return 0
+
+    def _consume_action(self,action,label,api,token):
+        issue=self._issue(str(action["issue_id"]));project=self._project(str(issue["project_id"]));key=f"github-label:consume:{action['label_event_id']}";op=self._external("GITHUB_LABEL_REMOVE","label_event",str(action["label_event_id"]),key,label)
+        try:api.remove_label(token,str(project["canonical_name"]),int(issue["issue_number"]),label)
+        except Exception:self._external_status(op,"UNKNOWN");return
+        self._external_status(op,"SUCCEEDED",label)
+
+    def _publish_notice(self,issue_id,key,text,api,token):
+        issue=self.repository.query_one("SELECT i.issue_number,r.canonical_name FROM issue_workflows i JOIN projects p ON p.id=i.project_id JOIN github_repositories r ON r.id=p.repository_id WHERE i.id=?",(issue_id,));body=f"**vibecoder · main**\n\n{text}\n\n<!-- vibecoder:notice:{key} -->";op=self._external("GITHUB_COMMENT","issue-label",issue_id,f"github:notice:{issue_id}:{key}",body)
+        row=self.repository.query_one("SELECT status FROM external_operations WHERE id=?",(op,));
+        if row and row["status"]=="SUCCEEDED":return
+        try:remote=api.post_comment(token,str(issue["canonical_name"]),int(issue["issue_number"]),body)
+        except Exception:self._external_status(op,"UNKNOWN");return
+        self._external_status(op,"SUCCEEDED",str(remote["id"]))
+
+    def _active_period(self,issue_id):return self.repository.query_one("SELECT * FROM issue_activation_periods WHERE issue_id=? AND deactivated_at IS NULL",(issue_id,))
+    def _current_plan(self,issue_id):return self.repository.query_one("SELECT * FROM plan_cycles WHERE issue_id=? AND state IN ('PROPOSED','MATERIALIZED','CANCELLING') ORDER BY sequence DESC LIMIT 1",(issue_id,))
+    def _latest_plan(self,issue_id):return self.repository.query_one("SELECT * FROM plan_cycles WHERE issue_id=? ORDER BY sequence DESC LIMIT 1",(issue_id,))
+    def _published_plan_at(self,issue_id,created):
+        row=self.repository.query_one("""SELECT p.*,c.plan_id FROM plan_revisions p JOIN workflow_publications w ON w.plan_revision_id=p.id
+            JOIN plan_revision_cycles c ON c.plan_revision_id=p.id WHERE p.issue_id=? AND w.status='SUCCEEDED' AND w.created_at<=?
+            AND c.eligibility='ELIGIBLE' ORDER BY w.created_at DESC,p.revision DESC LIMIT 1""",(issue_id,created))
+        return row
+
+    def reconcile_issue_labels(self,issue_id,*,api=None,token=None,observed=None):
+        issue=self._issue(issue_id);project=self._project(str(issue["project_id"]));api=api or self.api_factory()
+        if token is None:token,_=self.identity.credential_for_internal_use()
+        observed=set(observed or ());active=bool(self._active_period(issue_id));cycle=self._latest_plan(issue_id);tasks=[];prs=[];published=False;unknown=False
+        if cycle:
+            tasks=self.repository.query_all("SELECT t.status FROM tasks t JOIN plan_revision_cycles c ON c.plan_revision_id=t.plan_revision_id WHERE c.plan_id=?",(cycle["id"],));prs=self.repository.query_all("SELECT pr.status FROM pull_requests pr JOIN tasks t ON t.id=pr.task_id JOIN plan_revision_cycles c ON c.plan_revision_id=t.plan_revision_id WHERE c.plan_id=?",(cycle["id"],));published=bool(self.repository.query_one("SELECT 1 FROM workflow_publications w JOIN plan_revision_cycles c ON c.plan_revision_id=w.plan_revision_id WHERE c.plan_id=? AND w.status='SUCCEEDED'",(cycle["id"],)));unknown=bool(self.repository.query_one("SELECT 1 FROM recovery_barriers WHERE status='ACTIVE'"))
+            if cycle["state"]=="CANCELLING" and not unknown and not self.repository.query_one("SELECT 1 FROM task_runs tr JOIN tasks t ON t.id=tr.task_id JOIN plan_revision_cycles c ON c.plan_revision_id=t.plan_revision_id WHERE c.plan_id=? AND tr.status IN ('PREPARING','RUNNING','UNKNOWN')",(cycle["id"],)):
+                self.repository.execute("UPDATE plan_cycles SET state='CANCELLED',updated_at=? WHERE id=?",(utc_now(),cycle["id"]));cycle={**cycle,"state":"CANCELLED"}
+        state=aggregate_plan_state(cycle,tasks,prs,has_unknown=unknown,published=published);desired=({"vibecoder:active"} if active else set())|({state} if state else set())
+        if cycle and cycle["state"]=="MATERIALIZED" and state=="vibecoder:completed":
+            self.repository.execute("UPDATE plan_cycles SET state='COMPLETED',updated_at=? WHERE id=?",(utc_now(),cycle["id"]))
+        for name in sorted((desired-observed)):
+            op=self._external("GITHUB_LABEL_ADD","issue",issue_id,f"label:add:{issue_id}:{name}:{state or 'none'}",name)
+            try:api.add_label(token,str(project["canonical_name"]),int(issue["issue_number"]),name);self._external_status(op,"SUCCEEDED",name)
+            except Exception:self._external_status(op,"UNKNOWN")
+        for name in sorted((observed&STATE_LABELS)-desired):
+            op=self._external("GITHUB_LABEL_REMOVE","issue",issue_id,f"label:remove:{issue_id}:{name}:{state or 'none'}",name)
+            try:api.remove_label(token,str(project["canonical_name"]),int(issue["issue_number"]),name);self._external_status(op,"SUCCEEDED",name)
+            except Exception:self._external_status(op,"UNKNOWN")
+        now=utc_now();self.repository.execute("INSERT INTO issue_label_projection VALUES(?,?,?,?,?,?) ON CONFLICT(issue_id) DO UPDATE SET desired_json=excluded.desired_json,observed_json=excluded.observed_json,aggregate_state=excluded.aggregate_state,last_error=excluded.last_error,updated_at=excluded.updated_at",(issue_id,canonical_json(sorted(desired)),canonical_json(sorted(observed)),state,None,now));return {"desired":sorted(desired),"observed":sorted(observed),"aggregate_state":state}
 
     def generate_plan(self, issue_id: str) -> dict[str, Any]:
         issue = self._issue(issue_id); project = self._project(str(issue["project_id"])); agent = self._ensure_agent(project["id"], "main", "orquestador principal")
@@ -227,8 +401,8 @@ class WorkflowService:
         if existing:
             publication = self.repository.query_one("SELECT status FROM workflow_publications WHERE plan_revision_id=?", (existing["id"],))
             if not publication or publication["status"] != "SUCCEEDED":
-                # A new, authorized /vibecoder plan message is an explicit
-                # retry request.  Use a fresh scheduler key; publish_plan still
+                # An explicit administrative retry uses a fresh scheduler key;
+                # publish_plan still
                 # reconciles the durable marker before any new POST.
                 self._schedule(project["id"],"PUBLISH_PLAN","plan",str(existing["id"]),
                                f"publish-plan:{existing['id']}:retry:{uuid.uuid4()}",45)
@@ -237,6 +411,10 @@ class WorkflowService:
         plan_id, now = str(uuid.uuid4()), utc_now()
         with self.repository.transaction():
             self.repository.execute("INSERT INTO plan_revisions VALUES(?,?,?,?,?,?,?,?,?,?)", (plan_id,issue_id,revision,"PROPOSED",digest,encoded,2,catalog_digest,canonical_json(catalog),now))
+            cycle=self._current_plan(issue_id)
+            if not cycle:
+                sequence=int(self.repository.query_one("SELECT coalesce(max(sequence),0)+1 n FROM plan_cycles WHERE issue_id=?",(issue_id,))["n"]);cycle_id=str(uuid.uuid4());self.repository.execute("INSERT INTO plan_cycles VALUES(?,?,?,'PROPOSED',NULL,?,?)",(cycle_id,issue_id,sequence,now,now));cycle={"id":cycle_id}
+            cycle_revision=int(self.repository.query_one("SELECT coalesce(max(cycle_revision),0)+1 n FROM plan_revision_cycles WHERE plan_id=?",(cycle["id"],))["n"]);self.repository.execute("INSERT INTO plan_revision_cycles VALUES(?,?,?,'ELIGIBLE')",(plan_id,cycle["id"],cycle_revision))
             for ordinal, operation in enumerate(validated.operations):
                 self.repository.execute("INSERT INTO plan_agent_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     (str(uuid.uuid4()),plan_id,ordinal,operation.operation,operation.identifier,operation.expected_revision,
@@ -268,6 +446,9 @@ class WorkflowService:
     def execute_task(self, task_id: str) -> dict[str, Any]:
         task=self.repository.query_one("SELECT t.*,p.issue_id,i.project_id,i.issue_number,pr.base_branch,pr.remote_sha,r.canonical_name FROM tasks t JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN issue_workflows i ON i.id=p.issue_id JOIN projects pr ON pr.id=i.project_id JOIN github_repositories r ON r.id=pr.repository_id WHERE t.id=?",(task_id,))
         if not task:raise NotFoundError("tarea no encontrada")
+        cycle=self.repository.query_one("SELECT p.state FROM plan_cycles p JOIN plan_revision_cycles c ON c.plan_id=p.id WHERE c.plan_revision_id=?",(task["plan_revision_id"],))
+        if cycle and cycle["state"] in {"CANCELLING","CANCELLED"}:
+            self.repository.execute("UPDATE tasks SET status='CANCELLED',updated_at=? WHERE id=? AND status NOT IN ('COMPLETED','MERGED')",(utc_now(),task_id));raise ConflictError("el plan está cancelado")
         assigned=self.repository.query_one("SELECT status,current_revision,identifier FROM agents WHERE id=?",(task["agent_id"],))
         if not assigned or assigned["status"]!="ACTIVE" or int(assigned["current_revision"])!=int(task["agent_revision"]):
             self.repository.execute("UPDATE tasks SET status='BLOCKED',updated_at=? WHERE id=?",(utc_now(),task_id))
@@ -293,7 +474,7 @@ class WorkflowService:
                 now=utc_now();self.repository.execute("UPDATE projects SET remote_sha=?,updated_at=? WHERE id=?",(start_sha,now,task["project_id"]))
                 self.repository.execute("UPDATE workspaces SET base_sha=?,updated_at=? WHERE id=?",(start_sha,now,project_workspace["id"]))
         attempt=self._begin_attempt("TASK",task_id,"scheduler",base_sha=start_sha,base_source=base_source)
-        branch=self._task_branch(int(task["issue_number"]),str(task["logical_id"])); workspace_id=str(uuid.uuid5(uuid.NAMESPACE_URL,f"task-workspace:{task_id}:attempt:{attempt['attempt_number']}")); root=Path(str(project_workspace["path"])).parent; destination=root/workspace_id
+        branch=self._task_branch(int(task["issue_number"]),str(task["logical_id"]),str(task["plan_revision_id"])); workspace_id=str(uuid.uuid5(uuid.NAMESPACE_URL,f"task-workspace:{task_id}:attempt:{attempt['attempt_number']}")); root=Path(str(project_workspace["path"])).parent; destination=root/workspace_id
         if destination.parent!=root or destination.is_symlink():raise OperationError("ruta de tarea insegura")
         run_id=str(existing["id"]) if existing else str(uuid.uuid4());now=utc_now()
         if not existing:self.repository.execute("INSERT INTO task_runs VALUES(?,?,NULL,NULL,NULL,?,?,NULL,'PREPARING',?,?)",(run_id,task_id,branch,start_sha,now,now))
@@ -359,10 +540,19 @@ class WorkflowService:
             sha=head
         else:
             failed=utc_now();self._finish_attempt(attempt,"FAILED","FUNCTIONAL","NO_CHANGES");self.repository.execute("UPDATE task_runs SET status='FAILED',updated_at=? WHERE id=?",(failed,run_id));self.repository.execute("UPDATE tasks SET status='FAILED',updated_at=? WHERE id=?",(failed,task_id));raise OperationError("la tarea finalizó sin producir cambios")
+        # Cancellation may have been accepted while the provider was working.
+        # Preserve the local result, but do not begin a new external effect.
+        if self._plan_revision_is_cancelling(str(task["plan_revision_id"])):
+            return self._finish_cancelled_task(attempt,run_id,task_id,sha)
         push_op=self._external("GIT_PUSH","task",task_id,f"push:{task_id}:{sha}",sha)
         try:self._push(destination,branch,token)
         except Exception:self._finish_attempt(attempt,"UNKNOWN","AMBIGUOUS","GIT_PUSH_UNKNOWN");self._external_status(push_op,"UNKNOWN");self._barrier(f"push incierto {push_op}");raise
-        self._external_status(push_op,"SUCCEEDED",sha);pr_op=self._external("GITHUB_PULL_REQUEST","task",task_id,f"pr:{task_id}",sha)
+        self._external_status(push_op,"SUCCEEDED",sha)
+        # A confirmed push remains as historical evidence, but cancellation
+        # still prevents starting the subsequent PR publication.
+        if self._plan_revision_is_cancelling(str(task["plan_revision_id"])):
+            return self._finish_cancelled_task(attempt,run_id,task_id,sha)
+        pr_op=self._external("GITHUB_PULL_REQUEST","task",task_id,f"pr:{task_id}",sha)
         try:
             remote=self.api_factory().find_pull_request(token,str(task["canonical_name"]),head=branch,base=str(task["base_branch"]))
             if remote is None:remote=self.api_factory().create_pull_request(token,str(task["canonical_name"]),title=f"{task['logical_id']}: {task['description'][:120]}",head=branch,base=str(task["base_branch"]),body=f"Closes #{task['issue_number']}\n\nGenerado por vibecoder; revisión y merge exclusivamente humanos.")
@@ -372,11 +562,26 @@ class WorkflowService:
             self._schedule(str(task["project_id"]),"EXECUTE_TASK","task",str(dependent["id"]),f"execute-task:{dependent['id']}",20)
         return self.repository.query_one("SELECT * FROM task_runs WHERE id=?",(run_id,)) or {}
 
+    def _plan_revision_is_cancelling(self, plan_revision_id: str) -> bool:
+        row=self.repository.query_one("""SELECT p.state FROM plan_cycles p
+            JOIN plan_revision_cycles c ON c.plan_id=p.id
+            WHERE c.plan_revision_id=?""",(plan_revision_id,))
+        return bool(row and row["state"] in {"CANCELLING","CANCELLED"})
+
+    def _finish_cancelled_task(self, attempt, run_id: str, task_id: str, result_sha: str) -> dict[str, Any]:
+        now=utc_now()
+        self.repository.execute("UPDATE task_runs SET result_sha=?,status='SUCCEEDED',updated_at=? WHERE id=?",(result_sha,now,run_id))
+        self.repository.execute("UPDATE workflow_attempts SET result_sha=?,updated_at=? WHERE id=?",(result_sha,now,attempt["id"]))
+        self.repository.execute("UPDATE tasks SET status='CANCELLED',updated_at=? WHERE id=?",(now,task_id))
+        self._finish_attempt(attempt,"CANCELLED",None,"PLAN_CANCELLED")
+        return self.repository.query_one("SELECT * FROM task_runs WHERE id=?",(run_id,)) or {}
+
     def apply_correction(self, review_id: str) -> dict[str, Any]:
         # Review text is already authorized and filtered by poll(). Reuse the
         # original task session/workspace, never an untrusted GitHub identity.
-        row=self.repository.query_one("SELECT rv.*,pr.task_id,pr.head_ref,tr.session_id,tr.workspace_id,tr.result_sha,w.path,t.agent_id,t.agent_revision,a.current_revision,a.status agent_status,i.project_id FROM review_events rv JOIN pull_requests pr ON pr.id=rv.pull_request_id JOIN task_runs tr ON tr.task_id=pr.task_id JOIN tasks t ON t.id=pr.task_id JOIN agents a ON a.id=t.agent_id JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN issue_workflows i ON i.id=p.issue_id JOIN workspaces w ON w.id=tr.workspace_id WHERE rv.id=?",(review_id,))
+        row=self.repository.query_one("SELECT rv.*,pr.task_id,pr.head_ref,tr.session_id,tr.workspace_id,tr.result_sha,w.path,t.agent_id,t.agent_revision,a.current_revision,a.status agent_status,i.project_id,c.state cycle_state FROM review_events rv JOIN pull_requests pr ON pr.id=rv.pull_request_id JOIN task_runs tr ON tr.task_id=pr.task_id JOIN tasks t ON t.id=pr.task_id JOIN agents a ON a.id=t.agent_id JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN plan_revision_cycles pc ON pc.plan_revision_id=p.id JOIN plan_cycles c ON c.id=pc.plan_id JOIN issue_workflows i ON i.id=p.issue_id JOIN workspaces w ON w.id=tr.workspace_id WHERE rv.id=?",(review_id,))
         if not row:raise NotFoundError("revisión no encontrada")
+        if row["cycle_state"] in {"CANCELLING","CANCELLED"}:raise ConflictError("el plan está cancelado")
         if row["agent_status"]!="ACTIVE" or int(row["current_revision"])!=int(row["agent_revision"]):
             raise ConflictError("la corrección no puede ejecutarse con una definición distinta de la aprobada")
         existing=self.repository.query_one("SELECT * FROM corrections WHERE source_review_id=?",(review_id,))
@@ -460,6 +665,8 @@ class WorkflowService:
             retry=self._quota_retry_at(int(request["attempt_count"])+1);self.repository.execute("UPDATE conversation_requests SET state='WAITING_RETRY',next_retry_at=?,error_category='QUOTA',updated_at=? WHERE id=?",(retry,utc_now(),request_id));raise RetryDeferred("cuota del proveedor agotada",next_retry_at=retry,details={"request_id":request_id})
         if outcome!="SUCCEEDED":
             self.repository.execute("UPDATE conversation_requests SET state='FAILED',error_category=?,updated_at=? WHERE id=?",(str(execution.get("error_category") or "FUNCTIONAL"),utc_now(),request_id));raise OperationError("interpretación conversacional fallida")
+        if not self._active_period(str(request["issue_id"])):
+            self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='ISSUE_DEACTIVATED_DURING_EXECUTION',updated_at=? WHERE id=?",(utc_now(),request_id));return self._conversation_request(request_id)
         try:value=self._provider_json(execution);decision=ConversationContract(self.repository).validate(str(request["project_id"]),value)
         except (ValueError,TypeError,json.JSONDecodeError,ValidationError,ConflictError) as exc:
             self.repository.execute("UPDATE conversation_requests SET state='FAILED',error_category='INVALID_STRUCTURED_RESULT',updated_at=? WHERE id=?",(utc_now(),request_id));raise ValidationError("resultado conversacional inválido") from exc
@@ -482,6 +689,7 @@ class WorkflowService:
                         target=self.repository.query_one("SELECT * FROM plan_revisions WHERE issue_id=? AND revision=?",(request["issue_id"],decision.payload["target_revision"]))
                         if not target or self.repository.query_one("SELECT 1 FROM approvals WHERE plan_revision_id=?",(target["id"],)):raise ConflictError("solo puede revisarse un plan pendiente")
                         self.repository.execute("INSERT INTO plan_revision_supersessions VALUES(?,?,?,?,?)",(target["id"],request_id,plan["id"],decision.payload["reason"],created))
+                        self.repository.execute("UPDATE plan_revision_cycles SET eligibility='SUPERSEDED' WHERE plan_revision_id=?",(target["id"],))
                     self.repository.execute("UPDATE conversation_requests SET state='COMPLETED',updated_at=? WHERE id=?",(created,request_id))
         except (ValidationError,ConflictError):
             self.repository.execute("UPDATE conversation_requests SET state='FAILED',error_category='DERIVED_OPERATION_INVALID',updated_at=? WHERE id=?",(utc_now(),request_id))
@@ -508,6 +716,8 @@ class WorkflowService:
             state="UNKNOWN" if execution.get("outcome")=="UNKNOWN" else "FAILED";self.repository.execute("UPDATE conversation_requests SET state=?,error_category=?,updated_at=? WHERE id=?",(state,str(execution.get("error_category") or execution.get("outcome")),utc_now(),request_id));
             if state=="UNKNOWN":self._barrier(f"respuesta delegada incierta {execution['id']}")
             return self._conversation_request(request_id)
+        if not self._active_period(str(request["issue_id"])):
+            self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='ISSUE_DEACTIVATED_DURING_EXECUTION',updated_at=? WHERE id=?",(utc_now(),request_id));return self._conversation_request(request_id)
         value=self._provider_json(execution)
         if not isinstance(value,dict) or set(value)!={"response"} or not isinstance(value["response"],str):
             self.repository.execute("UPDATE conversation_requests SET state='FAILED',error_category='INVALID_STRUCTURED_RESULT',updated_at=? WHERE id=?",(utc_now(),request_id));raise ValidationError("respuesta especializada inválida")
@@ -517,6 +727,8 @@ class WorkflowService:
     def publish_conversation(self, request_id: str) -> dict[str, Any]:
         request=self._conversation_request(request_id);response=self.repository.query_one("SELECT * FROM conversation_responses WHERE request_id=?",(request_id,))
         if not response:raise NotFoundError("respuesta conversacional no encontrada")
+        if not self._active_period(str(request["issue_id"])):
+            self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='ISSUE_INACTIVE_BEFORE_PUBLICATION',updated_at=? WHERE id=?",(utc_now(),request_id));return {"status":"REJECTED"}
         publication=self.repository.query_one("SELECT * FROM conversation_publications WHERE response_id=?",(response["id"],))
         if publication and publication["status"]=="SUCCEEDED":return publication
         body=str(response["body"]);publication_id=str(publication["id"]) if publication else str(uuid.uuid4());body+=f"\n\n<!-- vibecoder:conversation:{publication_id} -->"
@@ -670,7 +882,9 @@ class WorkflowService:
                 if author not in authorized: self._discard(project["id"],kind,rid,author,created,"UNAUTHORIZED_AUTHOR"); continue
                 if self.repository.query_one("SELECT 1 FROM review_events WHERE remote_kind=? AND remote_id=?", (kind,rid)): continue
                 body=str(review.get("body") or ""); review_id=str(uuid.uuid4());self.repository.execute("INSERT INTO review_events VALUES(?,?,?,?,?,?,?,?)", (review_id,row["id"],kind,rid,author,body,review.get("state"),created))
-                if body.strip():self._schedule(project["id"],"APPLY_CORRECTION","review",review_id,f"correction:{review_id}",15)
+                cycle=self.repository.query_one("SELECT state FROM plan_cycles WHERE id=(SELECT plan_id FROM plan_revision_cycles WHERE plan_revision_id=?)",(row["plan_revision_id"],))
+                if body.strip() and (not cycle or cycle["state"] not in {"CANCELLING","CANCELLED"}):
+                    self._schedule(project["id"],"APPLY_CORRECTION","review",review_id,f"correction:{review_id}",15)
         return merged
 
     def _validate_plan(self, value: Any) -> tuple[PlanTask,...]:
@@ -714,6 +928,9 @@ class WorkflowService:
     def _message(self, issue,kind,remote,author,body,created):
         if self.repository.query_one("SELECT 1 FROM authorized_messages WHERE remote_kind=? AND remote_id=?",(kind,remote)):return 0
         self.repository.execute("INSERT INTO authorized_messages VALUES(?,?,?,?,?,?,?)",(str(uuid.uuid4()),issue,kind,remote,author,body,created));return 1
+    def _classify_message(self,remote,classification,generation):
+        message=self.repository.query_one("SELECT id FROM authorized_messages WHERE remote_id=?",(remote,))
+        if message:self.repository.execute("INSERT OR IGNORE INTO conversation_message_classifications VALUES(?,?,?,?)",(message["id"],generation,classification,utc_now()))
     def _ingest_conversation_message(self,issue,project,kind,remote,author,body,created,updated):
         self._message(issue,kind,remote,author,body,created)
         return self._ensure_conversation_request(issue,project,kind,remote,body,created,updated)
@@ -749,6 +966,10 @@ class WorkflowService:
         return {"plans":self.repository.query_all("SELECT p.id,p.revision,p.canonical_hash,CASE WHEN a.id IS NULL THEN 'PENDING_APPROVAL' ELSE 'APPROVED' END status FROM plan_revisions p LEFT JOIN approvals a ON a.plan_revision_id=p.id WHERE p.issue_id=? ORDER BY p.revision",(issue_id,)),
             "tasks":self.repository.query_all("SELECT t.logical_id,a.identifier agent,t.status FROM tasks t JOIN agents a ON a.id=t.agent_id JOIN plan_revisions p ON p.id=t.plan_revision_id WHERE p.issue_id=? ORDER BY t.created_at",(issue_id,)),
             "pull_requests":self.repository.query_all("SELECT pr.number,pr.status,t.logical_id FROM pull_requests pr JOIN tasks t ON t.id=pr.task_id JOIN plan_revisions p ON p.id=t.plan_revision_id WHERE p.issue_id=? ORDER BY pr.created_at",(issue_id,)),
+            "authorized_context_messages":self.repository.query_all("""SELECT m.remote_kind,m.created_at,m.body,c.classification
+                FROM authorized_messages m JOIN conversation_message_classifications c ON c.message_id=m.id
+                WHERE m.issue_id=? AND c.classification IN ('INITIAL_CONTEXT','INACTIVE_CONTEXT')
+                ORDER BY m.created_at DESC,m.id DESC LIMIT 20""",(issue_id,))[::-1],
             "recent_conversation":self.repository.query_all("""SELECT q.id request_id,a.identifier agent,r.response_kind,r.body,r.created_at
                 FROM conversation_responses r JOIN conversation_requests q ON q.id=r.request_id
                 JOIN agents a ON a.id=r.agent_id WHERE q.issue_id=?
@@ -775,7 +996,7 @@ class WorkflowService:
             parent=self.repository.query_one("SELECT parent_request_id FROM conversation_requests WHERE id=?",(request_id,))
             if parent and parent["parent_request_id"]:self.repository.execute("UPDATE conversation_requests SET state='COMPLETED',updated_at=? WHERE id=?",(now,parent["parent_request_id"]))
     def _is_own_publication(self,remote_id,body=""):
-        if self.repository.query_one("SELECT 1 FROM conversation_publications WHERE github_comment_id=?",(int(remote_id),)) or self.repository.query_one("SELECT 1 FROM workflow_publications WHERE github_comment_id=?",(int(remote_id),)):return True
+        if self.repository.query_one("SELECT 1 FROM conversation_publications WHERE github_comment_id=?",(int(remote_id),)) or self.repository.query_one("SELECT 1 FROM workflow_publications WHERE github_comment_id=?",(int(remote_id),)) or self.repository.query_one("SELECT 1 FROM external_operations WHERE kind='GITHUB_COMMENT' AND remote_reference=? AND source_type='issue-label'",(str(remote_id),)):return True
         conversation=re.search(r"<!-- vibecoder:conversation:([0-9a-f-]{36}) -->",body)
         if conversation and self.repository.query_one("SELECT 1 FROM conversation_publications WHERE id=? AND status IN ('INTENDED','UNKNOWN','SUCCEEDED')",(conversation.group(1),)):return True
         plan=re.search(r"<!-- vibecoder:plan:([0-9a-f-]{36}) -->",body)
@@ -786,6 +1007,13 @@ class WorkflowService:
         if existing:return existing
         revision=int(self.repository.query_one("SELECT coalesce(max(revision),0)+1 n FROM plan_revisions WHERE issue_id=?",(request["issue_id"],))["n"]);pid=str(uuid.uuid4());now=utc_now()
         self.repository.execute("INSERT INTO plan_revisions VALUES(?,?,?,?,?,?,?,?,?,?)",(pid,request["issue_id"],revision,"PROPOSED",plan_hash,encoded,2,digest,canonical_json(catalog),now))
+        cycle=self._current_plan(str(request["issue_id"]))
+        if not cycle:
+            sequence=int(self.repository.query_one("SELECT coalesce(max(sequence),0)+1 n FROM plan_cycles WHERE issue_id=?",(request["issue_id"],))["n"]);cycle_id=str(uuid.uuid4())
+            self.repository.execute("INSERT INTO plan_cycles VALUES(?,?,?,'PROPOSED',?,?,?)",(cycle_id,request["issue_id"],sequence,request["id"],now,now));cycle={"id":cycle_id,"state":"PROPOSED"}
+        if cycle["state"]!="PROPOSED":raise ConflictError("ya existe un plan operativo; debe finalizar o cancelarse antes de crear otro")
+        cycle_revision=int(self.repository.query_one("SELECT coalesce(max(cycle_revision),0)+1 n FROM plan_revision_cycles WHERE plan_id=?",(cycle["id"],))["n"])
+        self.repository.execute("INSERT INTO plan_revision_cycles VALUES(?,?,?,'ELIGIBLE')",(pid,cycle["id"],cycle_revision))
         for ordinal,operation in enumerate(validated.operations):self.repository.execute("INSERT INTO plan_agent_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),pid,ordinal,operation.operation,operation.identifier,operation.expected_revision,canonical_json(operation.payload),operation.justification,"PROPOSED",None,None))
         self._schedule(str(request["project_id"]),"PUBLISH_PLAN","plan",pid,f"publish-plan:{pid}",45);return self.repository.query_one("SELECT * FROM plan_revisions WHERE id=?",(pid,)) or {}
     def _discard(self, project,kind,remote,author,created,reason):
@@ -845,10 +1073,11 @@ class WorkflowService:
             lines += [""]
         if data["tasks"]:lines += ["### Tareas y asignaciones",""]
         for task in data["tasks"]:lines += [f"- **{task['id']} — {task['title']}**: {task['description']}"]
-        lines += ["",f"Para aprobar exactamente esta revisión:",f"`/vibecoder approve {plan['canonical_hash']}`","",f"{MARKER}{plan['id']} -->"]
+        lines += ["","Si confirmas este plan, añade la etiqueta `vibecoder:approve` a esta Issue.","",f"{MARKER}{plan['id']} -->"]
         return "\n".join(lines)
-    def _task_branch(self,issue,logical):
-        value=f"vibecoder/issue-{issue}/{logical}";return value[:120]
+    def _task_branch(self,issue,logical,plan_revision_id):
+        # Temporary collision-proof suffix; M07.8 owns the final public naming.
+        value=f"vibecoder/issue-{issue}/{logical}-{plan_revision_id[:8]}";return value[:120]
     def _git(self,path,*args):
         result=subprocess.run(("git",*args),cwd=path,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120,check=False,shell=False,env={"PATH":"/usr/bin:/bin","LANG":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"})
         if result.returncode:raise OperationError("operación Git local fallida")

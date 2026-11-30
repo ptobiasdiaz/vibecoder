@@ -219,6 +219,12 @@ class ControlService:
                     "delegations": self.repository.query_all("""SELECT d.id,d.source_request_id,d.delegated_request_id,
                         a.identifier target_agent,d.created_at FROM conversation_delegations d
                         JOIN agents a ON a.id=d.target_agent_id ORDER BY d.created_at,d.id"""),
+                    "activation_periods": self.repository.query_all("SELECT issue_id,generation,activated_by,activated_at,deactivated_by,deactivated_at FROM issue_activation_periods ORDER BY activated_at,id"),
+                    "plan_cycles": self.repository.query_all("SELECT id,issue_id,sequence,state,created_at,updated_at FROM plan_cycles ORDER BY issue_id,sequence"),
+                    "label_actions": self.repository.query_all("""SELECT a.id,e.issue_id,a.action,a.plan_id,a.plan_revision_id,a.plan_digest,
+                        a.activation_generation,a.state,a.reason,e.actor_github_id,e.remote_created_at FROM plan_label_actions a
+                        JOIN github_label_events e ON e.id=a.label_event_id ORDER BY e.remote_created_at,e.remote_event_id"""),
+                    "label_projection": self.repository.query_all("SELECT * FROM issue_label_projection ORDER BY issue_id"),
                     "pull_requests": self.repository.query_all("SELECT id,number,status,head_ref,base_ref,updated_at FROM pull_requests ORDER BY created_at")}
         if operation == "workflow.poll":
             if self.scheduler is None: raise ValueError("scheduler no disponible")

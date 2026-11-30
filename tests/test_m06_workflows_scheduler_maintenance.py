@@ -19,11 +19,15 @@ class Identity:
     def credential_for_internal_use(self): return "secret-test-token", {"github_user_id":7,"login":"owner"}
 
 class API:
-    def __init__(self): self.posted=[];self.current_sha=None
+    def __init__(self): self.posted=[];self.current_sha=None;self.labels={"vibecoder:active"};self.events_data=[{"id":1,"event":"labeled","label":{"name":"vibecoder:active"},"actor":{"id":7},"created_at":"2026-01-01T00:00:00+00:00"}]
     def issues(self, token, repository):
-        return [{"id":101,"number":1,"user":{"id":7},"body":"Build it","created_at":"2026-01-01T00:00:00+00:00"},
+        return [{"id":101,"number":1,"user":{"id":7},"body":"Build it","labels":[{"name":x} for x in sorted(self.labels)],"created_at":"2026-01-01T00:00:00+00:00"},
                 {"id":102,"number":2,"user":{"id":99},"body":"SECRET UNTRUSTED","created_at":"2026-01-01T00:00:00+00:00"}]
     def comments(self, token, repository, number): return []
+    def issue_events(self,*args): return list(self.events_data) if int(args[-1])==1 else []
+    def ensure_label(self,t,r,n,c,d): return {"id":n,"name":n,"color":c,"description":d}
+    def add_label(self,t,r,i,n): self.labels.add(n)
+    def remove_label(self,t,r,i,n): self.labels.discard(n)
     def post_comment(self, token, repository, issue_number, body): self.posted.append(body); return {"id":501}
     def create_pull_request(self,*a,**kw): return {"id":900,"number":3}
     def find_pull_request(self,*a,**kw): return None
@@ -235,7 +239,7 @@ class M06WorkflowTests(unittest.TestCase):
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])
-        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],6)
+        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],7)
         self.repo.execute("INSERT INTO audit_events VALUES('after','test','test','test',NULL,'SUCCEEDED','{}',?)",(now,))
         restored=service.restore(created["id"],"test");self.assertTrue(restored["recovery_barrier"])
         self.assertIsNone(self.repo.query_one("SELECT 1 FROM audit_events WHERE id='after'"))

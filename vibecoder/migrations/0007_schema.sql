@@ -1,7 +1,7 @@
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=6), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
-INSERT INTO schema_metadata VALUES (1, 6, 'vibecoder-0.0.2');
+CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=7), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
+INSERT INTO schema_metadata VALUES (1, 7, 'vibecoder-0.0.2');
 CREATE TABLE installation (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE github_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), github_user_id INTEGER NOT NULL CHECK(github_user_id>0), login TEXT NOT NULL, credential_ref TEXT NOT NULL REFERENCES secret_metadata(id), status TEXT NOT NULL CHECK(status IN ('ONLINE','OFFLINE','AUTH_FAILED')), configured_at TEXT NOT NULL, checked_at TEXT NOT NULL, diagnosis_json TEXT NOT NULL DEFAULT '{}', consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures>=0), next_check_at TEXT);
 CREATE TABLE secret_metadata (id TEXT PRIMARY KEY, kind TEXT NOT NULL, storage_ref TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -392,3 +392,49 @@ CREATE TABLE job_leases (job_id TEXT PRIMARY KEY REFERENCES scheduled_jobs(id), 
 CREATE TABLE operational_pauses (id TEXT PRIMARY KEY, scope_type TEXT NOT NULL, scope_id TEXT, kind TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL, released_at TEXT);
 CREATE TABLE recovery_barriers (id TEXT PRIMARY KEY, reason TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, cleared_at TEXT, cleared_by TEXT);
 CREATE TABLE maintenance_journals (id TEXT PRIMARY KEY, operation_type TEXT NOT NULL, phase TEXT NOT NULL, status TEXT NOT NULL, details_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+CREATE TABLE issue_activation_periods (
+    id TEXT PRIMARY KEY, issue_id TEXT NOT NULL REFERENCES issue_workflows(id), generation INTEGER NOT NULL CHECK(generation>0),
+    activated_event_id TEXT NOT NULL UNIQUE, activated_by INTEGER NOT NULL, activated_at TEXT NOT NULL,
+    deactivated_event_id TEXT UNIQUE, deactivated_by INTEGER, deactivated_at TEXT,
+    UNIQUE(issue_id,generation), CHECK((deactivated_at IS NULL)=(deactivated_event_id IS NULL))
+);
+CREATE UNIQUE INDEX one_active_period_per_issue ON issue_activation_periods(issue_id) WHERE deactivated_at IS NULL;
+CREATE TABLE conversation_message_classifications (
+    message_id TEXT PRIMARY KEY REFERENCES authorized_messages(id), activation_generation INTEGER,
+    classification TEXT NOT NULL CHECK(classification IN ('ACTIVE_REQUEST','INITIAL_CONTEXT','INACTIVE_CONTEXT','INVALIDATED')),
+    classified_at TEXT NOT NULL
+);
+CREATE TABLE github_label_events (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), issue_id TEXT NOT NULL REFERENCES issue_workflows(id),
+    remote_event_id TEXT NOT NULL UNIQUE, event_kind TEXT NOT NULL CHECK(event_kind IN ('labeled','unlabeled')),
+    label_name TEXT NOT NULL, actor_github_id INTEGER NOT NULL, remote_created_at TEXT NOT NULL,
+    observed_at TEXT NOT NULL, processing_state TEXT NOT NULL CHECK(processing_state IN ('PENDING','PROCESSED','REJECTED','HELD','AMBIGUOUS')),
+    result TEXT, target_plan_revision_id TEXT REFERENCES plan_revisions(id), activation_generation INTEGER,
+    FOREIGN KEY(issue_id,activation_generation) REFERENCES issue_activation_periods(issue_id,generation)
+);
+CREATE INDEX github_label_events_pending ON github_label_events(processing_state,remote_created_at,remote_event_id);
+CREATE TABLE plan_cycles (
+    id TEXT PRIMARY KEY, issue_id TEXT NOT NULL REFERENCES issue_workflows(id), sequence INTEGER NOT NULL CHECK(sequence>0),
+    state TEXT NOT NULL CHECK(state IN ('PROPOSED','MATERIALIZED','CANCELLING','CANCELLED','COMPLETED','FAILED')),
+    created_request_id TEXT REFERENCES conversation_requests(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE(issue_id,sequence)
+);
+CREATE UNIQUE INDEX one_operational_plan_per_issue ON plan_cycles(issue_id) WHERE state IN ('PROPOSED','MATERIALIZED','CANCELLING');
+CREATE TABLE plan_revision_cycles (
+    plan_revision_id TEXT PRIMARY KEY REFERENCES plan_revisions(id), plan_id TEXT NOT NULL REFERENCES plan_cycles(id),
+    cycle_revision INTEGER NOT NULL CHECK(cycle_revision>0), eligibility TEXT NOT NULL CHECK(eligibility IN ('ELIGIBLE','SUPERSEDED','CANCELLED')),
+    UNIQUE(plan_id,cycle_revision)
+);
+CREATE TABLE plan_label_actions (
+    id TEXT PRIMARY KEY, label_event_id TEXT NOT NULL UNIQUE REFERENCES github_label_events(id),
+    action TEXT NOT NULL CHECK(action IN ('APPROVE','CANCEL')), plan_id TEXT REFERENCES plan_cycles(id),
+    plan_revision_id TEXT REFERENCES plan_revisions(id), plan_digest TEXT, activation_generation INTEGER,
+    state TEXT NOT NULL CHECK(state IN ('PENDING','HELD','APPLIED','REJECTED','AMBIGUOUS')),
+    reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX plan_label_actions_state ON plan_label_actions(state,created_at,id);
+CREATE TABLE issue_label_projection (
+    issue_id TEXT PRIMARY KEY REFERENCES issue_workflows(id), desired_json TEXT NOT NULL DEFAULT '[]',
+    observed_json TEXT NOT NULL DEFAULT '[]', aggregate_state TEXT, last_error TEXT, updated_at TEXT NOT NULL
+);

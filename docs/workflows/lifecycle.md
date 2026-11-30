@@ -10,11 +10,19 @@
 
 Estados auxiliares: `WAITING_HUMAN`, `WAITING_AGENT`, `WAITING_QUOTA`, `BLOCKED`, `FAILED`, `CANCELLED`. Una revisión puede devolver el trabajo a implementación. No inferir `MERGED` por un PR cerrado sin merge.
 
+En la línea M07.6 la habilitación conversacional es una dimensión independiente
+del plan. Un evento autorizado de `vibecoder:active` abre un periodo; su retirada
+lo cierra sin detener trabajo aprobado. `vibecoder:approve` y
+`vibecoder:cancel` son acciones consumibles vinculadas al ciclo y revisión
+observables en el momento del evento. SQLite, no el snapshot de labels, conserva
+la transición y su evidencia.
+
 ## Eventos relevantes
 
 - `issues.opened`: encolar análisis principal.
 - `issue_comment.created`: procesar comentarios humanos o respuestas correlacionadas; filtrar ecos del bot.
-- `issues.labeled`/`unlabeled`: comprobar transiciones, permisos y aprobación.
+- `issues.labeled`/`unlabeled`: ingerir el evento real, autorizar por ID numérico,
+  deduplicar y aplicar activación, aprobación o cancelación exactas.
 - `pull_request`/`pull_request_review`/`pull_request_review_comment`: actualizar revisión, comentarios técnicos y merge.
 
 ## Autorización

@@ -39,6 +39,7 @@ class FakeAPI:
         self.last_token = token
         if canonical.casefold() != "owner/repo": raise OperationError("missing")
         return self.repo
+    def ensure_label(self,token,canonical,name,color,description):return {"id":name,"name":name,"color":color,"description":description}
     def branch_sha(self, token, canonical, branch):
         if branch not in {"main", "develop"}: raise OperationError("branch missing")
         return self.sha

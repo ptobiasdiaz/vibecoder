@@ -41,5 +41,11 @@ M07.5 añade a `workflow status` dos colecciones de diagnóstico de solo lectura
 produce naturalmente en una Issue ya incorporada al workflow; no existe un
 comando `ask`, ni una mutación administrativa alternativa.
 
+M07.6 añade periodos de activación, ciclos históricos de planes, acciones de
+etiqueta y proyección deseada/observada a `workflow status`. Son vistas locales
+de solo lectura. La activación, aprobación y cancelación solo proceden de los
+eventos GitHub autorizados `vibecoder:active`, `vibecoder:approve` y
+`vibecoder:cancel`; la CLI no ofrece una vía alternativa.
+
 El historial es privado incluso después de la redacción. Requiere acceso al
 socket administrativo y nunca accede a GitHub, `CODEX_HOME` ni consume cuota.

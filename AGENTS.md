@@ -53,6 +53,9 @@ validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
   Main interprets a strict intent contract; specialists answer only through
   durable delegation. Conversation execution is forced read-only and never
   approves, cancels, writes project files or bypasses agent leases.
+- M07.6 makes schema v7 label events authoritative for Issue activation and
+  explicit plan actions. Snapshots never authorize; approve/cancel bind to one
+  published revision, and cancellation never discards prior results or UNKNOWN.
 - The CLI must never open SQLite. Mutations belong to the daemon and use kernel peer credentials.
 - The GitHub PAT is daemon-owned secret material. Never include it in domain
   objects, diagnostics, audit details, exceptions, URLs, arguments or plugin contracts.

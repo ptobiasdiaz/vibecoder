@@ -23,7 +23,7 @@ class SQLiteTests(unittest.TestCase):
 
     def test_initializes_schema_two_and_integrity(self):
         db = SQLiteRepository(self.path)
-        self.assertEqual(db.schema_version, 4)
+        self.assertEqual(db.schema_version, 5)
         self.assertEqual(db.integrity_check(), ["ok"])
         db.close()
         self.assertEqual(classify_database(self.path), DatabaseKind.CURRENT)
@@ -70,8 +70,8 @@ class SQLiteTests(unittest.TestCase):
         self.seed_project(db)
         db.execute("INSERT INTO issue_workflows VALUES(?,?,?,?,?,?,?)",
                    ("i", "p", 10, 1, "PLANNING", NOW, NOW))
-        db.execute("INSERT INTO plan_revisions VALUES(?,?,?,?,?,?,?)",
-                   ("plan", "i", 1, "PROPOSED", "expected", "{}", NOW))
+        db.execute("INSERT INTO plan_revisions VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   ("plan", "i", 1, "PROPOSED", "expected", "{}", 2, "catalog", "{}", NOW))
         with self.assertRaises(ConflictError):
             db.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?)",
                        ("approval", "plan", "wrong", 1, "event", NOW))

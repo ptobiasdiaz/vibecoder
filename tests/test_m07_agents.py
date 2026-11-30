@@ -188,10 +188,10 @@ class AgentDomainPersistenceTests(unittest.TestCase):
         agent = specialist(self.service, self.project)
         self.repository.execute("INSERT INTO issue_workflows VALUES(?,?,?,?,?,?,?)",
                                 ("issue", self.project, 1, 1, "APPROVED", NOW, NOW))
-        self.repository.execute("INSERT INTO plan_revisions VALUES(?,?,?,?,?,?,?)",
-                                ("plan", "issue", 1, "APPROVED", "hash", "{}", NOW))
-        self.repository.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?)",
-                                ("task", "plan", "t1", agent.id, "work", "[]", "PENDING", NOW, NOW))
+        self.repository.execute("INSERT INTO plan_revisions VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                ("plan", "issue", 1, "APPROVED", "hash", "{}", 2, "catalog", "{}", NOW))
+        self.repository.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                ("task", "plan", "t1", agent.id, agent.current_revision, "work", "[]", "PENDING", NOW, NOW))
         with self.assertRaises(ConflictError):
             self.service.archive(agent.id, provenance={"actor": "test"})
 

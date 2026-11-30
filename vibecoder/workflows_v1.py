@@ -24,6 +24,7 @@ import httpx
 from .agent_service import AgentService
 from .errors import ConflictError, NotFoundError, OperationError, RetryDeferred, ValidationError
 from .github_identity import GitHubVerificationError, GitHubFailureCategory, utc_now
+from .multi_agent_plans import MultiAgentPlanService, canonical_json
 from .sqlite import SQLiteRepository
 
 MARKER = "<!-- vibecoder:plan:"
@@ -164,7 +165,13 @@ class WorkflowService:
     def generate_plan(self, issue_id: str) -> dict[str, Any]:
         issue = self._issue(issue_id); project = self._project(str(issue["project_id"])); agent = self._ensure_agent(project["id"], "main", "orquestador principal")
         messages = self.repository.query_all("SELECT body FROM authorized_messages WHERE issue_id=? ORDER BY created_at,id", (issue_id,))
-        prompt = "Genera un plan de implementación. Devuelve únicamente JSON: {\"tasks\":[{\"id\",\"title\",\"description\",\"agent\",\"dependencies\",\"acceptance\"}]}. Entradas autorizadas:\n" + "\n".join(str(x["body"]) for x in messages)
+        planning = MultiAgentPlanService(self.repository); catalog, catalog_digest = planning.catalog(str(project["id"]))
+        prompt = ("Eres el agente main y el único planificador oficial. Los agentes son permanentes: reutiliza los adecuados y justifica toda evolución. "
+                  "No puedes aprobar el plan ni cambiar permisos. Devuelve únicamente JSON estricto del contrato v2 con las claves "
+                  "version, objective, description, architecture_decisions, agent_operations y tasks. "
+                  "agent_operations admite create/update/archive/reactivate; cada tarea requiere id,title,description,agent,dependencies,acceptance. "
+                  "Las operaciones solo se aplicarán tras aprobación humana. Catálogo oficial (incluye archivados):\n" +
+                  canonical_json(catalog) + "\nEntradas autorizadas:\n" + "\n".join(str(x["body"]) for x in messages))
         attempt = self._begin_attempt("PLAN", issue_id, "scheduler")
         execution = self.workers.execute_agent(agent_id=agent, project_id=str(project["id"]), purpose="PLAN",
             idempotency_key=f"plan:{issue_id}:attempt:{attempt['attempt_number']}", instructions=prompt,
@@ -194,9 +201,8 @@ class WorkflowService:
             if text.startswith("```json") and text.endswith("```"):text=text[7:-3].strip()
             elif text.startswith("```") and text.endswith("```"):text=text[3:-3].strip()
             value = json.loads(text)
-        tasks = self._validate_plan(value)
-        canonical = {"tasks":[{"id":t.logical_id,"title":t.title,"description":t.description,"agent":t.agent,"dependencies":list(t.dependencies),"acceptance":list(t.acceptance)} for t in tasks]}
-        encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",",":")); digest = hashlib.sha256(encoded.encode()).hexdigest()
+        validated = planning.validate(str(project["id"]), value)
+        encoded = canonical_json(validated.canonical); digest = hashlib.sha256(encoded.encode()).hexdigest()
         existing = self.repository.query_one("SELECT * FROM plan_revisions WHERE issue_id=? AND canonical_hash=?", (issue_id,digest))
         if existing:
             publication = self.repository.query_one("SELECT status FROM workflow_publications WHERE plan_revision_id=?", (existing["id"],))
@@ -208,7 +214,13 @@ class WorkflowService:
                                f"publish-plan:{existing['id']}:retry:{uuid.uuid4()}",45)
             return existing
         revision = int(self.repository.query_one("SELECT coalesce(max(revision),0)+1 AS n FROM plan_revisions WHERE issue_id=?", (issue_id,))["n"])
-        plan_id, now = str(uuid.uuid4()), utc_now(); self.repository.execute("INSERT INTO plan_revisions VALUES(?,?,?,?,?,?,?)", (plan_id,issue_id,revision,"PROPOSED",digest,encoded,now))
+        plan_id, now = str(uuid.uuid4()), utc_now()
+        with self.repository.transaction():
+            self.repository.execute("INSERT INTO plan_revisions VALUES(?,?,?,?,?,?,?,?,?,?)", (plan_id,issue_id,revision,"PROPOSED",digest,encoded,2,catalog_digest,canonical_json(catalog),now))
+            for ordinal, operation in enumerate(validated.operations):
+                self.repository.execute("INSERT INTO plan_agent_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (str(uuid.uuid4()),plan_id,ordinal,operation.operation,operation.identifier,operation.expected_revision,
+                     canonical_json(operation.payload),operation.justification,"PROPOSED",None,None))
         self._schedule(project["id"],"PUBLISH_PLAN","plan",plan_id,f"publish-plan:{plan_id}",45)
         return self.repository.query_one("SELECT * FROM plan_revisions WHERE id=?", (plan_id,)) or {}
 
@@ -236,6 +248,10 @@ class WorkflowService:
     def execute_task(self, task_id: str) -> dict[str, Any]:
         task=self.repository.query_one("SELECT t.*,p.issue_id,i.project_id,i.issue_number,pr.base_branch,pr.remote_sha,r.canonical_name FROM tasks t JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN issue_workflows i ON i.id=p.issue_id JOIN projects pr ON pr.id=i.project_id JOIN github_repositories r ON r.id=pr.repository_id WHERE t.id=?",(task_id,))
         if not task:raise NotFoundError("tarea no encontrada")
+        assigned=self.repository.query_one("SELECT status,current_revision,identifier FROM agents WHERE id=?",(task["agent_id"],))
+        if not assigned or assigned["status"]!="ACTIVE" or int(assigned["current_revision"])!=int(task["agent_revision"]):
+            self.repository.execute("UPDATE tasks SET status='BLOCKED',updated_at=? WHERE id=?",(utc_now(),task_id))
+            raise ConflictError("la definición aprobada del agente asignado ya no es aplicable")
         blocked=self.repository.query_one("SELECT 1 FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_task_id WHERE d.task_id=? AND t.status NOT IN ('COMPLETED','MERGED')",(task_id,))
         if blocked:raise ConflictError("dependencias de tarea incompletas")
         existing=self.repository.query_one("SELECT * FROM task_runs WHERE task_id=?",(task_id,))
@@ -285,7 +301,10 @@ class WorkflowService:
             self._git(destination,"remote","set-url","origin",f"https://github.com/{task['canonical_name']}.git")
         if not self.repository.query_one("SELECT 1 FROM workspaces WHERE id=?",(workspace_id,)):
             self.repository.execute("INSERT INTO workspaces VALUES(?,?,?,?,?,?,?,?,?)",(workspace_id,task["project_id"],"TASK",str(destination),task["base_branch"],start_sha,"READY",now,now))
-        prompt=f"Implementa exclusivamente la tarea {task['logical_id']}: {task['description']}. Criterios: {task['acceptance_json']}. Trabaja en el workspace asignado. No uses GitHub, no hagas push ni merge."
+        prompt=(f"Ejecutas una tarea aprobada como agente permanente {assigned['identifier']} (revisión {task['agent_revision']}). "
+                f"Implementa exclusivamente {task['logical_id']}: {task['description']}. Criterios: {task['acceptance_json']}. "
+                "No alteres el plan ni tus responsabilidades oficiales. Puedes proponer conocimiento técnico en Git dentro del alcance; "
+                "solo un merge humano lo consolida. Trabaja en el workspace asignado. No uses GitHub, no hagas push ni merge.")
         self.repository.execute("UPDATE task_runs SET workspace_id=?,status='RUNNING',updated_at=? WHERE id=?",(workspace_id,utc_now(),run_id));self.repository.execute("UPDATE workflow_attempts SET workspace_id=?,updated_at=? WHERE id=?",(workspace_id,utc_now(),attempt["id"]));self.repository.execute("UPDATE tasks SET status='RUNNING',updated_at=? WHERE id=?",(utc_now(),task_id))
         execution=self.workers.execute_agent(agent_id=str(task["agent_id"]),project_id=str(task["project_id"]),purpose="TASK",
             idempotency_key=f"task:{task_id}:attempt:{attempt['attempt_number']}",instructions=prompt,workspace_id=workspace_id,
@@ -336,8 +355,10 @@ class WorkflowService:
     def apply_correction(self, review_id: str) -> dict[str, Any]:
         # Review text is already authorized and filtered by poll(). Reuse the
         # original task session/workspace, never an untrusted GitHub identity.
-        row=self.repository.query_one("SELECT rv.*,pr.task_id,pr.head_ref,tr.session_id,tr.workspace_id,tr.result_sha,w.path,t.agent_id,i.project_id FROM review_events rv JOIN pull_requests pr ON pr.id=rv.pull_request_id JOIN task_runs tr ON tr.task_id=pr.task_id JOIN tasks t ON t.id=pr.task_id JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN issue_workflows i ON i.id=p.issue_id JOIN workspaces w ON w.id=tr.workspace_id WHERE rv.id=?",(review_id,))
+        row=self.repository.query_one("SELECT rv.*,pr.task_id,pr.head_ref,tr.session_id,tr.workspace_id,tr.result_sha,w.path,t.agent_id,t.agent_revision,a.current_revision,a.status agent_status,i.project_id FROM review_events rv JOIN pull_requests pr ON pr.id=rv.pull_request_id JOIN task_runs tr ON tr.task_id=pr.task_id JOIN tasks t ON t.id=pr.task_id JOIN agents a ON a.id=t.agent_id JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN issue_workflows i ON i.id=p.issue_id JOIN workspaces w ON w.id=tr.workspace_id WHERE rv.id=?",(review_id,))
         if not row:raise NotFoundError("revisión no encontrada")
+        if row["agent_status"]!="ACTIVE" or int(row["current_revision"])!=int(row["agent_revision"]):
+            raise ConflictError("la corrección no puede ejecutarse con una definición distinta de la aprobada")
         existing=self.repository.query_one("SELECT * FROM corrections WHERE source_review_id=?",(review_id,))
         if existing and existing["status"]=="SUCCEEDED":return existing
         execution=self.workers.execute_agent(agent_id=str(row["agent_id"]),project_id=str(row["project_id"]),purpose="CORRECTION",
@@ -359,15 +380,33 @@ class WorkflowService:
         plan = self.repository.query_one("SELECT * FROM plan_revisions WHERE issue_id=? AND canonical_hash=?", (issue_id,digest))
         if not plan: return 0
         now=utc_now(); issue=self._issue(issue_id)
+        if not self.repository.query_one("SELECT 1 FROM project_authorized_users WHERE project_id=? AND github_user_id=?",(issue["project_id"],github_user_id)):
+            return 0
         prior = self.repository.query_one("SELECT * FROM approvals WHERE plan_revision_id=?", (plan["id"],))
-        if prior and issue["status"] == "APPROVED": return 0
+        materialized = self.repository.query_one("SELECT * FROM plan_materializations WHERE plan_revision_id=?", (plan["id"],))
+        if prior and materialized and materialized["status"] == "SUCCEEDED": return 0
         if prior and (prior["plan_hash"] != digest or int(prior["approver_github_id"]) != github_user_id):
             raise ConflictError("la revisión ya tiene una aprobación distinta")
-        with self.repository.transaction():
-            if not prior:
+        if not prior:
+            with self.repository.transaction():
                 self.repository.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?)", (str(uuid.uuid4()),plan["id"],digest,github_user_id,remote_event_id,now))
-            self._materialize_tasks(plan)
-            self.repository.execute("UPDATE issue_workflows SET status='APPROVED',updated_at=? WHERE id=?", (now,issue_id))
+            prior = self.repository.query_one("SELECT * FROM approvals WHERE plan_revision_id=?", (plan["id"],))
+        assert prior is not None
+        if not materialized:
+            self.repository.execute("INSERT INTO plan_materializations VALUES(?,?,?,'PENDING',0,0,NULL,?,?)",
+                                    (str(uuid.uuid4()),plan["id"],prior["id"],now,now))
+        try:
+            self._materialize_tasks(plan, prior)
+        except (ConflictError, ValidationError) as exc:
+            self.repository.execute("UPDATE plan_materializations SET status='CONFLICT',error=?,updated_at=? WHERE plan_revision_id=?",
+                                    (str(exc),utc_now(),plan["id"]))
+            raise
+        except Exception as exc:
+            self.repository.execute("UPDATE plan_materializations SET status='FAILED',error=?,updated_at=? WHERE plan_revision_id=?",
+                                    (type(exc).__name__,utc_now(),plan["id"]))
+            raise
+        with self.repository.transaction():
+            self.repository.execute("UPDATE issue_workflows SET status='APPROVED',updated_at=? WHERE id=?", (utc_now(),issue_id))
             for task in self.repository.query_all("SELECT t.id,t.logical_id FROM tasks t WHERE t.plan_revision_id=? AND NOT EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)", (plan["id"],)):
                 self._schedule(str(issue["project_id"]),"EXECUTE_TASK","task",str(task["id"]),f"execute-task:{task['id']}",20)
         return 1
@@ -450,14 +489,43 @@ class WorkflowService:
         if clauses:sql += " WHERE " + " AND ".join(clauses)
         return self.repository.query_all(sql+" ORDER BY created_at,attempt_number",params)
 
-    def _materialize_tasks(self, plan: Mapping[str, Any]) -> None:
-        tasks=self._validate_plan(json.loads(str(plan["plan_json"]))); ids={t.logical_id:str(uuid.uuid5(uuid.UUID(str(plan["id"])),t.logical_id)) for t in tasks}; now=utc_now()
+    def _materialize_tasks(self, plan: Mapping[str, Any], approval: Mapping[str, Any]) -> None:
+        issue = self._issue(str(plan["issue_id"])); project_id = str(issue["project_id"])
+        planning=MultiAgentPlanService(self.repository); validated=planning.validate(project_id,json.loads(str(plan["plan_json"])))
+        snapshot={item["identifier"]:item for item in json.loads(str(plan["catalog_json"]))["agents"]}
+        created_or_reactivated={op.identifier for op in validated.operations if op.operation in {"create","reactivate"}}
+        for task in validated.tasks:
+            if task.agent in created_or_reactivated:continue
+            expected=snapshot.get(task.agent); current=planning.agents.get_by_identifier(project_id,task.agent)
+            if expected is None or int(expected["revision"])!=current.current_revision or expected["status"]!=current.status.value:
+                raise ConflictError("las precondiciones del agente asignado quedaron obsoletas")
+        ids={t.logical_id:str(uuid.uuid5(uuid.UUID(str(plan["id"])),t.logical_id)) for t in validated.tasks}; now=utc_now()
+        provenance={"source":"approved_plan","issue_id":plan["issue_id"],"plan_revision_id":plan["id"],
+                    "plan_revision":plan["revision"],"plan_hash":plan["canonical_hash"],
+                    "approval_id":approval["id"],"approver_github_id":approval["approver_github_id"]}
+        service=AgentService(self.repository)
         with self.repository.transaction():
-            for task in tasks:
-                agent=self._ensure_agent(self._issue(str(plan["issue_id"]))["project_id"],task.agent,task.agent)
-                self.repository.execute("INSERT OR IGNORE INTO tasks VALUES(?,?,?,?,?,?,?,?,?)", (ids[task.logical_id],plan["id"],task.logical_id,agent,task.description,json.dumps(task.acceptance),"PENDING",now,now))
-            for task in tasks:
+            for ordinal, operation in enumerate(validated.operations):
+                payload=operation.payload
+                if operation.operation=="create":
+                    result=service.create_specialist(project_id,operation.identifier,name=payload["name"],role=payload["role"],responsibilities=payload["responsibilities"],exclusions=payload["exclusions"],origin_kind="APPROVED_PLAN",provenance=provenance)
+                else:
+                    agent=service.get_by_identifier(project_id,operation.identifier)
+                    if agent.current_revision!=operation.expected_revision:raise ConflictError("precondición de revisión obsoleta")
+                    if operation.operation=="update":
+                        service.update_definition(agent.id,expected_revision=int(operation.expected_revision),name=payload["name"],role=payload["role"],responsibilities=payload["responsibilities"],exclusions=payload["exclusions"],provenance=provenance);result=service.get(agent.id)
+                    elif operation.operation=="archive":result=service.archive(agent.id,provenance=provenance)
+                    else:result=service.reactivate(agent.id,provenance=provenance)
+                self.repository.execute("UPDATE plan_agent_operations SET status='APPLIED',result_agent_id=?,result_revision=? WHERE plan_revision_id=? AND ordinal=?",
+                                        (result.id,result.current_revision,plan["id"],ordinal))
+            for task in validated.tasks:
+                agent=service.get_by_identifier(project_id,task.agent)
+                if agent.status.value!="ACTIVE":raise ConflictError("el agente asignado no está ACTIVE")
+                self.repository.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?)", (ids[task.logical_id],plan["id"],task.logical_id,agent.id,agent.current_revision,task.description,json.dumps(task.acceptance),"PENDING",now,now))
+            for task in validated.tasks:
                 for dependency in task.dependencies: self.repository.execute("INSERT OR IGNORE INTO task_dependencies VALUES(?,?)", (ids[task.logical_id],ids[dependency]))
+            self.repository.execute("UPDATE plan_materializations SET status='SUCCEEDED',operation_count=?,task_count=?,error=NULL,updated_at=? WHERE plan_revision_id=?",
+                                    (len(validated.operations),len(validated.tasks),now,plan["id"]))
 
     def _poll_pull_requests(self, project, token, api, authorized) -> int:
         merged=0
@@ -564,6 +632,14 @@ class WorkflowService:
     def _barrier(self,reason):self.repository.execute("INSERT INTO recovery_barriers VALUES(?,?, 'ACTIVE',?,NULL,NULL)",(str(uuid.uuid4()),reason,utc_now()))
     def _render_plan(self,plan):
         data=json.loads(str(plan["plan_json"]));lines=[f"## Plan vibecoder — revisión {plan['revision']}","",f"Hash: `{plan['canonical_hash']}`",""]
+        lines += [f"**Objetivo:** {data['objective']}",""]
+        if data["agent_operations"]:
+            lines += ["### Cambios permanentes de agentes",""]
+            for operation in data["agent_operations"]:
+                revision=f" (revisión esperada {operation['expected_revision']})" if "expected_revision" in operation else ""
+                lines += [f"- **{operation['operation']} `{operation['identifier']}`{revision}**: {operation['justification']}"]
+            lines += [""]
+        if data["tasks"]:lines += ["### Tareas y asignaciones",""]
         for task in data["tasks"]:lines += [f"- **{task['id']} — {task['title']}**: {task['description']}"]
         lines += ["",f"Para aprobar exactamente esta revisión:",f"`/vibecoder approve {plan['canonical_hash']}`","",f"{MARKER}{plan['id']} -->"]
         return "\n".join(lines)

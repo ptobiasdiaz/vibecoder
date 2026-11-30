@@ -29,5 +29,11 @@ historial vacío y no inicia una inferencia. No existen comandos públicos de
 creación, modificación, archivado o eliminación: esas mutaciones se integrarán
 con planes aprobados en M07.4.
 
+Desde M07.4, `workflow status` muestra además las operaciones permanentes del
+plan, el resultado de su materialización y el agente/revisión asignados a cada
+tarea. `agent show` incluye asignaciones, operaciones aprobadas y eventos de
+ciclo de vida. Estas vistas son solo de consulta: no modifican agentes, no
+acceden directamente a SQLite y no inician inferencia.
+
 El historial es privado incluso después de la redacción. Requiere acceso al
 socket administrativo y nunca accede a GitHub, `CODEX_HOME` ni consume cuota.

@@ -255,9 +255,16 @@ class AgentService:
             raise ConflictError("main no puede archivarse")
         if agent.status is AgentStatus.ARCHIVED:
             return agent
+        self.assert_archivable(agent_id)
+        return self._transition(agent, AgentStatus.ARCHIVED, "ARCHIVE", provenance)
+
+    def assert_archivable(self, agent_id: str) -> None:
+        """Validate the operational precondition without changing lifecycle state."""
+        agent = self.get(agent_id)
+        if agent.kind is AgentKind.MAIN:
+            raise ConflictError("main no puede archivarse")
         if self._has_pending_work(agent_id):
             raise ConflictError("el agente tiene tareas o ejecuciones pendientes")
-        return self._transition(agent, AgentStatus.ARCHIVED, "ARCHIVE", provenance)
 
     def reactivate(self, agent_id: str, *, provenance: Mapping[str, Any]) -> Agent:
         agent = self.get(agent_id)

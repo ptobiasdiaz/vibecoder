@@ -47,7 +47,7 @@ class Workers:
             if self.commit_changes:
                 subprocess.run(("git","-C",str(path),"add","generated.txt"),check=True)
                 subprocess.run(("git","-C",str(path),"-c","user.name=agent","-c","user.email=agent@example.invalid","commit","-m","provider commit"),check=True,stdout=subprocess.DEVNULL)
-        plan={"tasks":[{"id":"implement","title":"Implement","description":"Implement feature","agent":"implementer","dependencies":[],"acceptance":["tests pass"]}]}
+        plan={"version":2,"objective":"Implement feature","description":"Approved development work","architecture_decisions":[],"agent_operations":[],"tasks":[{"id":"implement","title":"Implement","description":"Implement feature","agent":"implementer","dependencies":[],"acceptance":["tests pass"]}]}
         execution="execution-"+key.replace(":","-");now="2026-01-01T00:00:00+00:00"
         self.repo.execute("INSERT OR IGNORE INTO provider_executions VALUES(?,?, 'worker',?,'FINISHED','SUCCEEDED',NULL,NULL,?,'{}',?,?)",(execution,session_id,key,json.dumps({"text":json.dumps(plan)}),now,now))
         return {"id":execution,"session_id":session_id,"outcome":"SUCCEEDED","result_json":json.dumps({"text":json.dumps(plan)})}
@@ -205,8 +205,8 @@ class M06WorkflowTests(unittest.TestCase):
         subprocess.run(("git","init","-b","main",str(base)),check=True,stdout=subprocess.DEVNULL)
         (base/"README.md").write_text("demo\n");subprocess.run(("git","-C",str(base),"add","README.md"),check=True);subprocess.run(("git","-C",str(base),"-c","user.name=test","-c","user.email=test@example.invalid","commit","-m","initial"),check=True,stdout=subprocess.DEVNULL)
         sha=subprocess.check_output(("git","-C",str(base),"rev-parse","HEAD"),text=True).strip();self.repo.execute("UPDATE projects SET remote_sha=? WHERE id='project'",(sha,));self.repo.execute("INSERT INTO workspaces VALUES('base','project','PROJECT',?,'main',?,'READY',?,?)",(str(base),sha,"2026-01-01T00:00:00+00:00","2026-01-01T00:00:00+00:00"))
-        first=self.repo.query_one("SELECT id,plan_revision_id,agent_id FROM tasks");run=self.service.execute_task(first["id"])
-        second="dependent";now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?)",(second,first["plan_revision_id"],"verify",first["agent_id"],"Verify predecessor","[]","PENDING",now,now));self.repo.execute("INSERT INTO task_dependencies VALUES(?,?)",(second,first["id"]))
+        first=self.repo.query_one("SELECT id,plan_revision_id,agent_id,agent_revision FROM tasks");run=self.service.execute_task(first["id"])
+        second="dependent";now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?)",(second,first["plan_revision_id"],"verify",first["agent_id"],first["agent_revision"],"Verify predecessor","[]","PENDING",now,now));self.repo.execute("INSERT INTO task_dependencies VALUES(?,?)",(second,first["id"]))
         with self.assertRaisesRegex(Exception,"sin producir cambios"):
             self.service.execute_task(second)
         dependent=self.repo.query_one("SELECT tr.base_sha,w.path,tr.status FROM task_runs tr JOIN workspaces w ON w.id=tr.workspace_id WHERE tr.task_id=?",(second,))
@@ -235,7 +235,7 @@ class M06WorkflowTests(unittest.TestCase):
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])
-        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],4)
+        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],5)
         self.repo.execute("INSERT INTO audit_events VALUES('after','test','test','test',NULL,'SUCCEEDED','{}',?)",(now,))
         restored=service.restore(created["id"],"test");self.assertTrue(restored["recovery_barrier"])
         self.assertIsNone(self.repo.query_one("SELECT 1 FROM audit_events WHERE id='after'"))

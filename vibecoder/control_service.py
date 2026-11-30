@@ -209,8 +209,9 @@ class ControlService:
             return result
         if operation == "workflow.status":
             return {"issues": self.repository.query_all("SELECT id,project_id,issue_number,status,updated_at FROM issue_workflows ORDER BY updated_at DESC"),
-                    "plans": self.repository.query_all("SELECT id,issue_id,revision,canonical_hash,created_at FROM plan_revisions ORDER BY created_at DESC"),
-                    "tasks": self.repository.query_all("SELECT id,logical_id,status,updated_at FROM tasks ORDER BY created_at"),
+                    "plans": self.repository.query_all("SELECT p.id,p.issue_id,p.revision,p.contract_version,p.canonical_hash,m.status materialization_status,m.error materialization_error,p.created_at FROM plan_revisions p LEFT JOIN plan_materializations m ON m.plan_revision_id=p.id ORDER BY p.created_at DESC"),
+                    "agent_operations": self.repository.query_all("SELECT plan_revision_id,ordinal,operation,identifier,expected_revision,status,result_agent_id,result_revision FROM plan_agent_operations ORDER BY plan_revision_id,ordinal"),
+                    "tasks": self.repository.query_all("SELECT t.id,t.logical_id,a.identifier agent,t.agent_revision,t.status,t.updated_at FROM tasks t JOIN agents a ON a.id=t.agent_id ORDER BY t.created_at"),
                     "pull_requests": self.repository.query_all("SELECT id,number,status,head_ref,base_ref,updated_at FROM pull_requests ORDER BY created_at")}
         if operation == "workflow.poll":
             if self.scheduler is None: raise ValueError("scheduler no disponible")
@@ -238,9 +239,19 @@ class ControlService:
                     WHERE agent_id=? ORDER BY created_at DESC LIMIT 20""",(agent.id,))
                 continuity=self.repository.query_one("""SELECT mode,worker_id,history_cursor,reason,created_at
                     FROM agent_continuity_decisions WHERE agent_id=? ORDER BY created_at DESC,id DESC LIMIT 1""",(agent.id,))
+                assignments=self.repository.query_all("""SELECT t.id,t.logical_id,t.agent_revision,t.status,p.id plan_revision_id,
+                    i.issue_number FROM tasks t JOIN plan_revisions p ON p.id=t.plan_revision_id
+                    JOIN issue_workflows i ON i.id=p.issue_id WHERE t.agent_id=? ORDER BY t.created_at""",(agent.id,))
+                operations=self.repository.query_all("""SELECT o.operation,o.status,o.result_revision,p.id plan_revision_id,
+                    i.issue_number FROM plan_agent_operations o JOIN plan_revisions p ON p.id=o.plan_revision_id
+                    JOIN issue_workflows i ON i.id=p.issue_id WHERE o.result_agent_id=? ORDER BY p.created_at""",(agent.id,))
                 return {**self._agent_public(agents,agent,revision),"history":HistoryService(self.repository).statistics(agent.id),
                     "execution":{"latest_lease":lease,"active":bool(lease and lease["status"] in {"RESERVED","ACTIVE","UNKNOWN"})},
-                    "native_sessions":handles,"latest_continuity":continuity}
+                    "native_sessions":handles,"latest_continuity":continuity,"assignments":assignments,
+                    "approved_plan_operations":operations,"lifecycle":[{"id":event.id,"operation":event.operation,
+                        "from_status":event.from_status.value if event.from_status else None,"to_status":event.to_status.value,
+                        "provenance":dict(event.provenance),"created_at":event.created_at}
+                        for event in agents.lifecycle_events(agent.id)]}
             return HistoryService(self.repository).history(agent.id,issue_number=arguments.get("issue"),
                 task_id=arguments.get("task"),attempt_id=arguments.get("attempt"),
                 conversation_id=arguments.get("conversation"),turn_id=arguments.get("turn"),

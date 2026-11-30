@@ -46,6 +46,9 @@ validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
 - M07.3 makes schema v4 agent leases and fencing authoritative for execution.
   Worker selection is session-blind; native handles are worker-local optional
   optimizations and stale cursors require deterministic context reconstruction.
+- M07.4 makes schema v5 approved multi-agent plans authoritative for agent
+  lifecycle and task assignment. `main` alone plans; exact human approval is
+  revalidated and materialized atomically. Git knowledge requires human merge.
 - The CLI must never open SQLite. Mutations belong to the daemon and use kernel peer credentials.
 - The GitHub PAT is daemon-owned secret material. Never include it in domain
   objects, diagnostics, audit details, exceptions, URLs, arguments or plugin contracts.

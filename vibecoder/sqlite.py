@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 from .errors import ConflictError, NotFoundError, ValidationError
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 PRODUCT_LINE = "vibecoder-0.0.2"
-SCHEMA_FILE = Path(__file__).with_name("migrations") / "0002_schema.sql"
+SCHEMA_FILE = Path(__file__).with_name("migrations") / "0003_schema.sql"
 
 class DatabaseKind(StrEnum):
     NEW = "NEW"
@@ -73,7 +73,7 @@ class SQLiteRepository:
                 self.connection.close()
                 raise
         # Keep optional M06-era operational tables idempotent for test fixtures
-        # and interrupted initialization.  Schema v2 is clean and performs no
+        # and interrupted initialization.  Schema v3 is clean and performs no
         # migration or backfill from 0.0.1.
         with self.transaction():
             self.connection.execute("CREATE TABLE IF NOT EXISTS worker_approval_policies (worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE, policy TEXT NOT NULL CHECK(policy IN ('autonomous','manual')), updated_at TEXT NOT NULL)")

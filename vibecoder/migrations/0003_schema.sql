@@ -1,7 +1,7 @@
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=2), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
-INSERT INTO schema_metadata VALUES (1, 2, 'vibecoder-0.0.2');
+CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=3), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
+INSERT INTO schema_metadata VALUES (1, 3, 'vibecoder-0.0.2');
 CREATE TABLE installation (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE github_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), github_user_id INTEGER NOT NULL CHECK(github_user_id>0), login TEXT NOT NULL, credential_ref TEXT NOT NULL REFERENCES secret_metadata(id), status TEXT NOT NULL CHECK(status IN ('ONLINE','OFFLINE','AUTH_FAILED')), configured_at TEXT NOT NULL, checked_at TEXT NOT NULL, diagnosis_json TEXT NOT NULL DEFAULT '{}', consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures>=0), next_check_at TEXT);
 CREATE TABLE secret_metadata (id TEXT PRIMARY KEY, kind TEXT NOT NULL, storage_ref TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -74,6 +74,100 @@ CREATE TABLE agent_lifecycle_events (
 );
 CREATE TRIGGER immutable_agent_lifecycle_update BEFORE UPDATE ON agent_lifecycle_events BEGIN SELECT RAISE(ABORT,'agent lifecycle events are immutable'); END;
 CREATE TRIGGER immutable_agent_lifecycle_delete BEFORE DELETE ON agent_lifecycle_events BEGIN SELECT RAISE(ABORT,'agent lifecycle events are immutable'); END;
+
+-- Provider-neutral, agent-owned conversation history.  Provider session and
+-- worker references are deliberately metadata rather than ownership keys.
+CREATE TABLE agent_conversations (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    operation_key TEXT NOT NULL,
+    operation_type TEXT NOT NULL,
+    issue_number INTEGER,
+    plan_revision_id TEXT,
+    task_id TEXT,
+    created_at TEXT NOT NULL,
+    last_activity_at TEXT NOT NULL,
+    UNIQUE(agent_id,operation_key),
+    UNIQUE(id,agent_id,project_id),
+    FOREIGN KEY(agent_id,project_id) REFERENCES agents(id,project_id)
+);
+CREATE INDEX agent_conversations_issue ON agent_conversations(project_id,issue_number,last_activity_at);
+CREATE INDEX agent_conversations_task ON agent_conversations(task_id,last_activity_at);
+
+CREATE TABLE agent_conversation_turns (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    agent_revision INTEGER NOT NULL CHECK(agent_revision>0),
+    issue_number INTEGER,
+    plan_revision_id TEXT,
+    task_id TEXT,
+    attempt_id TEXT,
+    execution_id TEXT UNIQUE,
+    worker_id TEXT,
+    provider TEXT NOT NULL,
+    requested_model TEXT,
+    effective_model TEXT,
+    native_session_ref TEXT,
+    native_turn_ref TEXT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    duration_ms INTEGER CHECK(duration_ms IS NULL OR duration_ms>=0),
+    outcome TEXT CHECK(outcome IS NULL OR outcome IN ('SUCCEEDED','FAILED','CANCELLED','UNKNOWN','WAITING_AUTH','WAITING_QUOTA','UNSUPPORTED')),
+    capture_status TEXT NOT NULL CHECK(capture_status IN ('IN_PROGRESS','COMPLETE','INCOMPLETE','UNKNOWN')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(conversation_id,agent_id,project_id) REFERENCES agent_conversations(id,agent_id,project_id),
+    FOREIGN KEY(agent_id,agent_revision) REFERENCES agent_definition_revisions(agent_id,revision)
+);
+CREATE INDEX agent_turns_agent ON agent_conversation_turns(agent_id,started_at,id);
+CREATE INDEX agent_turns_issue ON agent_conversation_turns(project_id,issue_number,started_at,id);
+CREATE INDEX agent_turns_task ON agent_conversation_turns(task_id,started_at,id);
+CREATE INDEX agent_turns_attempt ON agent_conversation_turns(attempt_id,started_at,id);
+CREATE INDEX agent_turns_incomplete ON agent_conversation_turns(capture_status,started_at);
+
+CREATE TABLE agent_history_events (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    turn_id TEXT,
+    agent_sequence INTEGER NOT NULL CHECK(agent_sequence>0),
+    turn_sequence INTEGER CHECK(turn_sequence IS NULL OR turn_sequence>0),
+    event_type TEXT NOT NULL CHECK(event_type IN ('TURN_STARTED','PROMPT','INSTRUCTIONS','RESPONSE','TOOL_REQUESTED','TOOL_STARTED','TOOL_RESULT','FILE_CHANGE','APPROVAL_REQUESTED','APPROVAL_DECIDED','ERROR','METRICS','TURN_FINISHED','INTERRUPTED','UNKNOWN_EVENT')),
+    origin TEXT NOT NULL CHECK(origin IN ('VIBECODER','PROVIDER','RECOVERY')),
+    observed_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    correlation_json TEXT NOT NULL DEFAULT '{}',
+    provider_event_type TEXT,
+    deduplication_key TEXT,
+    content_status TEXT NOT NULL CHECK(content_status IN ('COMPLETE','TRUNCATED','OMITTED')),
+    original_size INTEGER CHECK(original_size IS NULL OR original_size>=0),
+    stored_size INTEGER NOT NULL CHECK(stored_size>=0),
+    redacted INTEGER NOT NULL CHECK(redacted IN (0,1)),
+    redaction_count INTEGER NOT NULL DEFAULT 0 CHECK(redaction_count>=0),
+    UNIQUE(agent_id,agent_sequence),
+    UNIQUE(turn_id,turn_sequence),
+    UNIQUE(turn_id,deduplication_key),
+    FOREIGN KEY(conversation_id,agent_id,project_id) REFERENCES agent_conversations(id,agent_id,project_id),
+    FOREIGN KEY(turn_id) REFERENCES agent_conversation_turns(id)
+);
+CREATE INDEX agent_events_conversation ON agent_history_events(conversation_id,agent_sequence);
+CREATE INDEX agent_events_turn ON agent_history_events(turn_id,turn_sequence);
+CREATE TRIGGER immutable_agent_history_event_update BEFORE UPDATE ON agent_history_events BEGIN SELECT RAISE(ABORT,'agent history events are immutable'); END;
+CREATE TRIGGER immutable_agent_history_event_delete BEFORE DELETE ON agent_history_events BEGIN SELECT RAISE(ABORT,'agent history events are immutable'); END;
+
+CREATE TABLE agent_turn_metrics (
+    turn_id TEXT PRIMARY KEY REFERENCES agent_conversation_turns(id),
+    input_tokens INTEGER CHECK(input_tokens IS NULL OR input_tokens>=0),
+    output_tokens INTEGER CHECK(output_tokens IS NULL OR output_tokens>=0),
+    cached_input_tokens INTEGER CHECK(cached_input_tokens IS NULL OR cached_input_tokens>=0),
+    reasoning_tokens INTEGER CHECK(reasoning_tokens IS NULL OR reasoning_tokens>=0),
+    total_tokens INTEGER CHECK(total_tokens IS NULL OR total_tokens>=0),
+    observed_at TEXT NOT NULL
+);
 CREATE TABLE provider_sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), agent_id TEXT NOT NULL, worker_id TEXT NOT NULL REFERENCES workers(id), workspace_id TEXT REFERENCES workspaces(id), purpose TEXT NOT NULL, context_hash TEXT NOT NULL, provider_reference TEXT, status TEXT NOT NULL, continuity_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(id,worker_id), FOREIGN KEY(agent_id,project_id) REFERENCES agents(id,project_id));
 CREATE TABLE provider_executions (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, worker_id TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, state TEXT NOT NULL CHECK(state IN ('PENDING','RUNNING','RECONCILING','FINISHED')), outcome TEXT CHECK(outcome IN ('SUCCEEDED','FAILED','UNKNOWN','CANCELLED','WAITING_AUTH','WAITING_QUOTA','UNSUPPORTED')), provider_reference TEXT, error_category TEXT, result_json TEXT NOT NULL DEFAULT '{}', reconciliation_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, CHECK((state='FINISHED')=(outcome IS NOT NULL)), FOREIGN KEY(session_id,worker_id) REFERENCES provider_sessions(id,worker_id));
 CREATE TABLE runtime_approval_requests (id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES workers(id), session_id TEXT NOT NULL REFERENCES provider_sessions(id), execution_id TEXT NOT NULL REFERENCES provider_executions(id), provider_request_ref TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('COMMAND','FILE_CHANGE','PERMISSIONS')), summary TEXT NOT NULL, details_json TEXT NOT NULL, allowed_decisions_json TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('PENDING','DECISION_RECORDED','DELIVERING','APPROVED','DENIED','EXPIRED','UNKNOWN')), decision TEXT CHECK(decision IN ('APPROVE','DENY')), actor TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, decided_at TEXT, delivered_at TEXT, resolved_at TEXT, diagnostic TEXT, UNIQUE(worker_id,execution_id,provider_request_ref));

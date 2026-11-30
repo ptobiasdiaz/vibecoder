@@ -5,6 +5,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import socket
 import stat
 import sys
@@ -139,6 +140,14 @@ def build_parser() -> argparse.ArgumentParser:
     task.add_argument("task_args", nargs="+"); task.add_argument("--json", action="store_true", dest="as_json")
     attempt = commands.add_parser("attempt", help="consulta intentos inmutables")
     attempt.add_argument("attempt_args", nargs="+"); attempt.add_argument("--kind", choices=("PLAN","TASK")); attempt.add_argument("--operation-id"); attempt.add_argument("--json", action="store_true", dest="as_json")
+    agent = commands.add_parser("agent", help="consulta agentes e historial local")
+    agent.add_argument("agent_args", nargs="+"); agent.add_argument("--status", choices=("ACTIVE","ARCHIVED"))
+    agent.add_argument("--revision", type=int); agent.add_argument("--issue", type=int)
+    agent.add_argument("--task"); agent.add_argument("--attempt"); agent.add_argument("--conversation"); agent.add_argument("--turn")
+    agent.add_argument("--limit", type=int, default=10); agent.add_argument("--before")
+    agent.add_argument("--all", action="store_true", dest="all_history"); agent.add_argument("--verbose", action="store_true")
+    agent.add_argument("--format", choices=("terminal","markdown"), default="terminal")
+    agent.add_argument("--json", action="store_true", dest="as_json")
     return parser
 
 
@@ -310,6 +319,56 @@ def _generic_request(command: str, values: list[str]) -> tuple[str, dict[str, An
     if command == "attempt" and values==["list"]: return "attempt.list", {}
     raise RuntimeError(f"acción de {command} no válida")
 
+def _agent_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
+    values=args.agent_args
+    if len(values)==2 and values[0]=="list":
+        return "agent.list",{"project":values[1],"status":args.status}
+    if len(values)==3 and values[0]=="show":
+        return "agent.show",{"project":values[1],"agent":values[2],"revision":args.revision}
+    if len(values)==3 and values[0]=="history":
+        if not 1<=args.limit<=100: raise RuntimeError("--limit debe estar entre 1 y 100")
+        return "agent.history",{"project":values[1],"agent":values[2],"issue":args.issue,
+            "task":args.task,"attempt":args.attempt,"conversation":args.conversation,
+            "turn":args.turn,"limit":args.limit,"before":args.before,"max_cursor":None}
+    raise RuntimeError("uso: vibecoder agent list PROYECTO | show PROYECTO AGENTE | history PROYECTO AGENTE")
+
+def _markdown_history(result: Mapping[str, Any]) -> str:
+    agent=result["agent"]; lines=["# Historial de "+agent["identifier"],"",
+        "- Proyecto: "+agent["project_id"],"- UUID: "+agent["id"],"- Cursor: "+str(result["max_cursor"]),""]
+    for turn in result["turns"]:
+        lines += ["## Turno "+turn["id"],"","- Inicio: "+turn["started_at"],
+            "- Resultado: "+str(turn.get("outcome") or "desconocido"),
+            "- Captura: "+turn["capture_status"],""]
+        for event in turn["events"]:
+            content=json.dumps(event["payload"],ensure_ascii=False,indent=2)
+            runs=[len(x) for x in re.findall(r"~+",content)]
+            fence="~"*max(4,(max(runs) if runs else 0)+1)
+            lines += ["### "+event["event_type"],"",fence+"json",content,fence,""]
+            if event["redacted"]: lines += ["> Contenido redactado antes de persistir.",""]
+            if event["content_status"]!="COMPLETE": lines += ["> Contenido "+event["content_status"].lower()+".",""]
+    return "\n".join(lines)
+
+def _print_agent(args: argparse.Namespace, result: Mapping[str, Any]) -> None:
+    action=args.agent_args[0]
+    if action=="list":
+        if not result["agents"]: print("No hay agentes")
+        for item in result["agents"]: print(f"{item['identifier']}  {item['name']}  {item['kind']}  {item['status']}  rev={item['current_revision']}")
+    elif action=="show":
+        print(f"Agente: {result['identifier']} ({result['kind']})")
+        print(f"UUID: {result['id']}"); print(f"Estado: {result['status']}"); print(f"Revisión: {result['revision']}")
+        print(f"Rol: {result['role']}"); print("Responsabilidades:")
+        for value in result["responsibilities"]: print("  - "+value)
+        print("Exclusiones:")
+        for value in result["exclusions"]: print("  - "+value)
+    elif args.format=="markdown": print(_markdown_history(result))
+    else:
+        if not result["turns"]: print("No existe historial registrado")
+        for turn in result["turns"]:
+            print(f"{turn['started_at']}  {turn['id']}  {turn.get('outcome') or 'EN_CURSO'}  captura={turn['capture_status']}")
+            for event in turn["events"]:
+                if args.verbose or event["event_type"] in {"PROMPT","RESPONSE","ERROR","TURN_FINISHED"}:
+                    print(f"  {event['turn_sequence']:04d} {event['event_type']}: {json.dumps(event['payload'],ensure_ascii=False)}")
+
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
@@ -336,12 +395,22 @@ def main(argv: list[str] | None = None) -> int:
             operation, arguments = _plugin_request(args)
         elif args.command == "worker":
             operation, arguments = _worker_request(args)
+        elif args.command == "agent":
+            operation, arguments = _agent_request(args)
         elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt"}:
             operation, arguments = _generic_request(args.command, getattr(args, f"{args.command}_args"))
             if args.command == "attempt": arguments={"kind":args.kind,"operation_id":args.operation_id}
             if operation in {"backup.create", "backup.restore"}:
                 client.timeout = max(client.timeout, 1810.0)
         result = client.request(operation, arguments)
+        if args.command=="agent" and args.agent_args[0]=="history" and args.all_history:
+            turns=list(result["turns"]); conversations={x["id"]:x for x in result["conversations"]}; snapshot=result["max_cursor"]
+            while result.get("has_more"):
+                arguments=dict(arguments); arguments["before"]=result["next_before"]; arguments["max_cursor"]=snapshot
+                result=client.request(operation,arguments); turns=list(result["turns"])+turns
+                conversations.update({x["id"]:x for x in result["conversations"]})
+            result={**result,"turns":turns,"conversations":list(conversations.values()),
+                "has_more":False,"next_before":None,"max_cursor":snapshot}
         if operation == "worker.login" and result.get("status") == "RUNNING":
             operation_id = str(result["operation_id"]); worker_name = args.worker_args[0]
             shown = ""
@@ -370,6 +439,8 @@ def main(argv: list[str] | None = None) -> int:
             _print_worker(args, result)
         elif args.command == "approval":
             _print_approval(args, result)
+        elif args.command == "agent":
+            _print_agent(args, result)
         elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt"}:
             print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
         elif args.command == "pause":

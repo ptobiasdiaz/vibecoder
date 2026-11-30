@@ -17,6 +17,7 @@ from .domain import (AgentExecutionProfile, ExecutionOutcome, ExecutionState,
                      ProviderSessionStatus, Worker, WorkerStatus)
 from .errors import ConflictError, InvalidTransition, NotFoundError, OperationError
 from .github_identity import utc_now
+from .history import HistoryService
 from .plugin_registry import PluginRegistry, RegisteredPlugin
 from .resolution import ResourceResolver
 from .selection import WorkerSelection, select_worker
@@ -123,6 +124,7 @@ class WorkerService:
         self.repository.execute("UPDATE provider_sessions SET status='UNKNOWN',updated_at=? WHERE status='CREATING'", (now,))
         self.repository.execute("UPDATE workers SET active_executions=(SELECT count(*) FROM provider_executions e WHERE e.worker_id=workers.id AND e.state IN ('PENDING','RUNNING')),updated_at=?", (now,))
         self.repository.execute("UPDATE worker_authentication_operations SET status='INTERRUPTED',error_category='DAEMON_RESTART',updated_at=? WHERE status='RUNNING'", (now,))
+        HistoryService(self.repository).recover_interrupted()
         for row in self.repository.query_all("SELECT id,public_json FROM worker_authentication_operations"):
             try: public = json.loads(row["public_json"])
             except (TypeError, ValueError): public = {}
@@ -310,7 +312,8 @@ class WorkerService:
         return self.repository.query_one("SELECT * FROM provider_sessions WHERE id=?", (session_id,)) or {}
 
     def execute(self, session_id: str, idempotency_key: str, instructions: str,
-                *, mode: str = "success", approval_timeout: int = 300) -> dict[str, Any]:
+                *, mode: str = "success", approval_timeout: int = 300,
+                history_context: Mapping[str, Any] | None = None) -> dict[str, Any]:
         existing = self.repository.query_one("SELECT * FROM provider_executions WHERE idempotency_key=?", (idempotency_key,))
         if existing: return existing
         session = self.repository.query_one("SELECT * FROM provider_sessions WHERE id=?", (session_id,))
@@ -324,7 +327,19 @@ class WorkerService:
         spec = replace(self._spec(item, plugin, session.get("workspace_id"), str(session["project_id"])),
                        timeout=approval_timeout + execution_timeout + 30)
         execution_id, now = str(uuid.uuid4()), utc_now()
+        context=dict(history_context or {})
+        history=HistoryService(self.repository)
+        operation_key=str(context.get("conversation_key") or re.sub(r":attempt:\d+\Z","",idempotency_key))
+        conversation=history.conversation(str(session["agent_id"]),operation_key,
+            operation_type=str(context.get("operation_type") or session["purpose"]),
+            issue_number=context.get("issue_number"),plan_revision_id=context.get("plan_revision_id"),
+            task_id=context.get("task_id"))
         with self.repository.transaction():
+            turn=history.begin_turn(str(conversation["id"]),worker_id=str(item["id"]),
+                provider=str(item["plugin_id"]),prompt=instructions,
+                requested_model=context.get("requested_model"),issue_number=context.get("issue_number"),
+                plan_revision_id=context.get("plan_revision_id"),task_id=context.get("task_id"),
+                attempt_id=context.get("attempt_id"),execution_id=execution_id)
             self.repository.execute("INSERT INTO provider_executions VALUES(?,?,?,?,'RUNNING',NULL,NULL,NULL,'{}','{}',?,?)",
                 (execution_id, session_id, item["id"], idempotency_key, now, now))
             self.repository.execute("UPDATE workers SET active_executions=active_executions+1,updated_at=? WHERE id=?", (now, item["id"]))
@@ -333,10 +348,23 @@ class WorkerService:
                 "session_id": session_id, "session_reference": session["provider_reference"],
                 "instructions": instructions, "mode": mode, "approval_timeout": approval_timeout,
                 "approval_policy": item["approval_policy"],
+                "history_turn_id": turn["id"],
                 "timeout": execution_timeout,
                 "runtime_config": item["configuration"]}))
             outcome = ExecutionOutcome(str(result["outcome"]))
             category = result.get("error_category")
+            for index,event in enumerate(result.get("history_events",())):
+                if not isinstance(event,Mapping): continue
+                event_type=str(event.get("type","UNKNOWN_EVENT"))
+                if event_type=="METRICS":
+                    raw=event.get("payload",{}); translated={"input_tokens":raw.get("inputTokens"),
+                        "output_tokens":raw.get("outputTokens"),"cached_input_tokens":raw.get("cachedInputTokens"),
+                        "reasoning_tokens":raw.get("reasoningTokens"),"total_tokens":raw.get("totalTokens")}
+                    history.metrics(str(turn["id"]),translated)
+                else:
+                    history.append(str(turn["id"]),event_type,"PROVIDER",event.get("payload",{}),
+                        provider_event_type=str(event.get("provider_event_type","")),
+                        deduplication_key=f"runtime:{index}:{event.get('provider_event_type','')}")
         except Exception as exc:
             category = (getattr(exc, "details", {}) or {}).get("category", type(exc).__name__)
             outcome = (ExecutionOutcome.FAILED if category == "PRELAUNCH_REJECTED"
@@ -355,6 +383,11 @@ class WorkerService:
             self.repository.execute("UPDATE workers SET active_executions=(SELECT count(*) FROM provider_executions e "
                 "WHERE e.worker_id=workers.id AND e.state IN ('PENDING','RUNNING')),updated_at=? WHERE id=?",
                 (utc_now(), item["id"]))
+        capture="UNKNOWN" if outcome is ExecutionOutcome.UNKNOWN else "COMPLETE"
+        history.finish(str(turn["id"]),outcome.value,capture_status=capture,
+            native_session_ref=result.get("provider_session_reference"),
+            native_turn_ref=result.get("provider_execution_reference"),
+            error={"category":category} if category else None)
         return self.repository.query_one("SELECT * FROM provider_executions WHERE id=?", (execution_id,)) or {}
 
     def authentication_methods(self, query: str) -> dict[str, Any]:

@@ -14,7 +14,9 @@ class NeutralityTests(unittest.TestCase):
         forbidden = "co" + "dex"
         self.assertNotIn(forbidden, source)
         self.assertNotIn("thread_id", source)
-        self.assertNotIn("turn_id", source)
+        # M07.2 introduces a provider-neutral logical turn identity.  Provider
+        # thread/turn names and structures remain confined to the plugin.
+        self.assertNotIn("native_thread_id", source)
 
     def test_unsupported_capability_is_typed(self):
         error = CapabilityError("CANCELLATION")

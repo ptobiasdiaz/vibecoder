@@ -46,7 +46,7 @@ como optimización posterior a una selección de worker sin afinidad.
 |---|---|---|
 | M07.0 | Auditoría y viabilidad técnica; aprobación de ADR-0033 | Completado |
 | M07.1 | Modelo de dominio y persistencia de agentes | Completado |
-| M07.2 | Historial conversacional neutral, exportación y CLI | Pendiente |
+| M07.2 | Historial conversacional neutral, exportación y CLI | Completado |
 | M07.3 | Reconstrucción de contexto, sesiones híbridas e independencia de workers | Pendiente |
 | M07.4 | Planificación multiagente y ciclo de vida | Pendiente |
 | M07.5 | Conversación natural mediante GitHub Issues | Pendiente |

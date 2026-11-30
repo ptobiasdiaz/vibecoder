@@ -1,0 +1,27 @@
+# CLI de desarrollo 0.0.2
+
+M07 conserva los comandos operativos de la línea validada y añade consultas de
+agentes permanentes. Las operaciones siguientes atraviesan el socket AF_UNIX
+del daemon; la CLI nunca abre SQLite.
+
+```bash
+vibecoder agent list PROJECT [--status ACTIVE|ARCHIVED] [--json]
+vibecoder agent show PROJECT AGENT [--revision N] [--json]
+vibecoder agent history PROJECT AGENT [--issue N] [--task ID] [--attempt ID]
+vibecoder agent history PROJECT AGENT [--conversation ID] [--turn ID]
+vibecoder agent history PROJECT AGENT [--limit N] [--before TURN_ID] [--verbose]
+vibecoder agent history PROJECT AGENT [--json|--format markdown] [--all]
+```
+
+`--limit` selecciona entre 1 y 100 turnos completos. `--before` continúa desde
+un turno anterior y `--all` recorre todas las páginas con el cursor máximo de
+la primera consulta. JSON emite el formato versionado sin diagnósticos en
+stdout; Markdown es apto para redirección a un archivo.
+
+Consultar un agente archivado está permitido. Un agente sin turnos devuelve un
+historial vacío y no inicia una inferencia. No existen comandos públicos de
+creación, modificación, archivado o eliminación: esas mutaciones se integrarán
+con planes aprobados en M07.4.
+
+El historial es privado incluso después de la redacción. Requiere acceso al
+socket administrativo y nunca accede a GitHub, `CODEX_HOME` ni consume cuota.

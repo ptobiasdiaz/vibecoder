@@ -11,6 +11,7 @@ from pathlib import Path
 from .approvals import RuntimeApprovalService
 from .control_protocol import ControlRequest, failure, receive_frame, send_frame, success
 from .sqlite import SQLiteRepository
+from .history import HistoryService
 
 
 class RuntimeApprovalHandler(socketserver.BaseRequestHandler):
@@ -28,6 +29,12 @@ class RuntimeApprovalHandler(socketserver.BaseRequestHandler):
                 worker_id = str(identity["worker_id"])
                 if request.operation == "approval.register":
                     result = RuntimeApprovalService(repository).register(worker_id, request.arguments)
+                    turn = repository.query_one("SELECT id FROM agent_conversation_turns WHERE execution_id=? AND worker_id=?",
+                                                (request.arguments.get("execution_id"),worker_id))
+                    if turn:
+                        HistoryService(repository).append(str(turn["id"]),"APPROVAL_REQUESTED","PROVIDER",
+                            {"kind":request.arguments.get("kind"),"summary":request.arguments.get("summary")},
+                            deduplication_key="approval:"+str(result["id"])+":requested")
                 elif request.operation == "approval.claim":
                     if set(request.arguments) != {"approval_id"}: raise ValueError("argumentos no válidos")
                     result = RuntimeApprovalService(repository).claim(worker_id, str(request.arguments["approval_id"]))
@@ -35,6 +42,33 @@ class RuntimeApprovalHandler(socketserver.BaseRequestHandler):
                     if set(request.arguments) != {"approval_id", "delivered", "diagnostic"}: raise ValueError("argumentos no válidos")
                     result = RuntimeApprovalService(repository).confirm(worker_id, str(request.arguments["approval_id"]),
                         bool(request.arguments["delivered"]), request.arguments["diagnostic"])
+                    approval=repository.query_one("SELECT execution_id,status,decision FROM runtime_approval_requests WHERE id=? AND worker_id=?",
+                                                  (request.arguments["approval_id"],worker_id))
+                    if approval:
+                        turn=repository.query_one("SELECT id FROM agent_conversation_turns WHERE execution_id=? AND worker_id=?",
+                                                  (approval["execution_id"],worker_id))
+                        if turn:
+                            HistoryService(repository).append(str(turn["id"]),"APPROVAL_DECIDED","VIBECODER",
+                                {"status":approval["status"],"decision":approval["decision"]},
+                                deduplication_key="approval:"+str(request.arguments["approval_id"])+":decided")
+                elif request.operation == "history.append":
+                    if set(request.arguments)!={"turn_id","event","deduplication_key"} or not isinstance(request.arguments.get("event"),dict):
+                        raise ValueError("evento histórico inválido")
+                    turn=repository.query_one("""SELECT t.id FROM agent_conversation_turns t
+                        JOIN provider_executions e ON e.id=t.execution_id
+                        WHERE t.id=? AND t.worker_id=? AND e.worker_id=? AND e.state='RUNNING'""",
+                        (request.arguments["turn_id"],worker_id,worker_id))
+                    if not turn: raise PermissionError("turno no autorizado para este worker")
+                    event=request.arguments["event"]; event_type=str(event.get("type","UNKNOWN_EVENT"))
+                    if event_type=="METRICS":
+                        raw=event.get("payload",{}); result=HistoryService(repository).metrics(str(turn["id"]),{
+                            "input_tokens":raw.get("inputTokens"),"output_tokens":raw.get("outputTokens"),
+                            "cached_input_tokens":raw.get("cachedInputTokens"),"reasoning_tokens":raw.get("reasoningTokens"),
+                            "total_tokens":raw.get("totalTokens")})
+                    else:
+                        result=HistoryService(repository).append(str(turn["id"]),event_type,"PROVIDER",
+                            event.get("payload",{}),provider_event_type=str(event.get("provider_event_type","")),
+                            deduplication_key=str(request.arguments["deduplication_key"]))
                 else: raise ValueError("operación runtime no permitida")
             finally: repository.close()
             response = success(request.request_id, result)

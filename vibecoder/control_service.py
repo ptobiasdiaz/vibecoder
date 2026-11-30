@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Mapping
 
 from .domain import ExecutionCapacity, GitHubConnectivity
+from .agent_service import AgentService
+from .history import HistoryService
 from .operational import derive_operational_state
 from .sqlite import SQLiteRepository
 if TYPE_CHECKING:
@@ -56,7 +58,8 @@ class ControlService:
                                  "project.status", "project.users", "plugin.list", "plugin.show",
                                  "worker.list", "worker.status", "approval.list", "approval.show",
                                  "workflow.status", "job.list", "maintenance.status", "maintenance.check",
-                                 "attempt.list", "backup.list", "backup.verify"})
+                                 "attempt.list", "backup.list", "backup.verify",
+                                 "agent.list", "agent.show", "agent.history"})
     MUTATING_OPERATIONS = frozenset({"pause", "resume", "github.login", "github.verify",
                                      "project.add", "project.authorize", "project.deauthorize"})
 
@@ -127,6 +130,16 @@ class ControlService:
             if set(arguments) != {"task"} or not isinstance(arguments.get("task"),str): raise ValueError("task.retry requiere task")
         elif operation == "attempt.list":
             if set(arguments)-{"kind","operation_id"} or (arguments.get("kind") is not None and not isinstance(arguments["kind"],str)) or (arguments.get("operation_id") is not None and not isinstance(arguments["operation_id"],str)): raise ValueError("argumentos de attempt.list no válidos")
+        elif operation == "agent.list":
+            if set(arguments)-{"project","status"} or not isinstance(arguments.get("project"),str) or (arguments.get("status") is not None and not isinstance(arguments["status"],str)): raise ValueError("argumentos de agent.list no válidos")
+        elif operation == "agent.show":
+            if set(arguments)-{"project","agent","revision"} or not all(isinstance(arguments.get(k),str) for k in ("project","agent")) or (arguments.get("revision") is not None and not isinstance(arguments["revision"],int)): raise ValueError("argumentos de agent.show no válidos")
+        elif operation == "agent.history":
+            allowed={"project","agent","issue","task","attempt","conversation","turn","limit","before","max_cursor"}
+            if set(arguments)-allowed or not all(isinstance(arguments.get(k),str) for k in ("project","agent")) or not isinstance(arguments.get("limit"),int): raise ValueError("argumentos de agent.history no válidos")
+            if arguments.get("issue") is not None and not isinstance(arguments["issue"],int): raise ValueError("issue debe ser entero")
+            if any(arguments.get(k) is not None and not isinstance(arguments[k],str) for k in ("task","attempt","conversation","turn","before")): raise ValueError("filtro histórico inválido")
+            if arguments.get("max_cursor") is not None and not isinstance(arguments["max_cursor"],int): raise ValueError("max_cursor inválido")
         elif operation in {"backup.verify", "backup.restore"}:
             if set(arguments) != {"backup"} or not isinstance(arguments.get("backup"), str): raise ValueError(f"{operation} requiere backup")
         elif operation == "maintenance.clear-barrier":
@@ -209,6 +222,19 @@ class ControlService:
             return self.scheduler.workflows.retry_task(str(arguments["task"]),peer.actor)
         if operation == "attempt.list":
             return {"attempts":self.scheduler.workflows.attempts(arguments.get("kind"),arguments.get("operation_id"))}
+        if operation.startswith("agent."):
+            if self.projects is None: raise ValueError("subsistema de proyectos no disponible")
+            project=self.projects.get(str(arguments["project"])); agents=AgentService(self.repository)
+            if operation=="agent.list":
+                return {"agents":[self._agent_public(agents,item) for item in agents.list(str(project["id"]),status=arguments.get("status"))]}
+            agent=agents.get_by_identifier(str(project["id"]),str(arguments["agent"]))
+            if operation=="agent.show":
+                revision=agents.revision(agent.id,int(arguments["revision"])) if arguments.get("revision") is not None else agents.current_definition(agent.id)
+                return {**self._agent_public(agents,agent,revision),"history":HistoryService(self.repository).statistics(agent.id)}
+            return HistoryService(self.repository).history(agent.id,issue_number=arguments.get("issue"),
+                task_id=arguments.get("task"),attempt_id=arguments.get("attempt"),
+                conversation_id=arguments.get("conversation"),turn_id=arguments.get("turn"),
+                limit=int(arguments["limit"]),before=arguments.get("before"),max_cursor=arguments.get("max_cursor"))
         if operation == "job.list":
             return {"jobs":self.repository.query_all("SELECT id,kind,source_type,source_id,state,attempts,eligible_at,updated_at FROM scheduled_jobs ORDER BY created_at DESC LIMIT 200")}
         if operation.startswith("maintenance."):
@@ -226,6 +252,18 @@ class ControlService:
         if operation == "pause":
             return self.pause(peer.actor)
         return self.resume(peer.actor)
+
+    @staticmethod
+    def _agent_public(service: AgentService, agent: Any, revision: Any = None) -> dict[str, Any]:
+        revision=revision or service.current_definition(agent.id)
+        return {"id":agent.id,"project_id":agent.project_id,"identifier":agent.identifier,
+            "name":revision.name,"kind":agent.kind.value,"status":agent.status.value,
+            "role":revision.role,"responsibilities":list(revision.responsibilities),
+            "exclusions":list(revision.exclusions),"instruction_path":agent.instruction_path,
+            "current_revision":agent.current_revision,"revision":revision.revision,
+            "created_at":agent.created_at,"updated_at":agent.updated_at,
+            "origin_kind":agent.origin_kind.value,"origin":dict(agent.origin),
+            "revision_provenance":dict(revision.provenance)}
 
     def status(self) -> dict[str, Any]:
         github_row = self.repository.query_one("SELECT status FROM github_identity WHERE singleton=1")

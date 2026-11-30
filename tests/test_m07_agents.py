@@ -241,7 +241,10 @@ class AgentDomainPersistenceTests(unittest.TestCase):
 
     def test_no_public_agent_mutation_command_exists(self):
         choices = build_parser()._subparsers._group_actions[0].choices
-        self.assertNotIn("agent", choices)
+        self.assertIn("agent", choices)
+        help_text = choices["agent"].format_help()
+        for mutation in ("create", "update", "archive", "reactivate", "delete"):
+            self.assertNotIn(mutation, help_text)
 
 
 class AgentConcurrencyTests(unittest.TestCase):

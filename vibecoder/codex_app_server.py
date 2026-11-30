@@ -23,6 +23,7 @@ class CodexTurnResult:
     status: str
     text: str
     error: dict[str, Any] | None
+    events: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -36,13 +37,15 @@ class CodexAppServer:
     def __init__(self, executable: Path, codex_home: Path, workspace: Path | None,
                  *, timeout: float = 60.0,
                  approval_policy: str = "manual",
-                 approval_handler: Callable[[str, dict[str, Any], str], CodexApprovalReply] | None = None):
+                 approval_handler: Callable[[str, dict[str, Any], str], CodexApprovalReply] | None = None,
+                 event_observer: Callable[[dict[str, Any]], None] | None = None):
         self.executable, self.codex_home, self.workspace = executable, codex_home, workspace
         self.timeout = timeout
         self.process: subprocess.Popen[str] | None = None
         self._next_id = 1
         self._events: queue.Queue[str | None] = queue.Queue()
         self.approval_handler = approval_handler
+        self.event_observer = event_observer
         if approval_policy not in {"manual", "autonomous"}:
             raise ValueError("política de aprobación Codex no válida")
         self.approval_policy = approval_policy
@@ -100,6 +103,9 @@ class CodexAppServer:
         try: value = json.loads(line)
         except json.JSONDecodeError as exc: raise CodexProtocolError("evento App Server no es JSON") from exc
         if not isinstance(value, dict): raise CodexProtocolError("evento App Server inválido")
+        if (self.event_observer is not None and isinstance(value.get("method"),str) and "id" not in value
+                and value.get("method") != "item/agentMessage/delta"):
+            self.event_observer(_neutral_event(str(value["method"]),value.get("params",{})))
         if self._approval_confirmations and self.approval_handler is not None:
             confirm = getattr(self.approval_handler, "confirm", None)
             if callable(confirm):
@@ -160,12 +166,18 @@ class CodexAppServer:
             "input": [{"type": "text", "text": instructions}]})
         turn = started.get("turn") if isinstance(started, dict) else None
         turn_id = turn.get("id") if isinstance(turn, dict) and isinstance(turn.get("id"), str) else None
-        deadline, chunks = time.monotonic() + self.timeout, []
+        deadline, chunks, observed, response_size = time.monotonic() + self.timeout, [], [], 0
         while True:
             event = self._read(deadline); method = event.get("method"); params = event.get("params", {})
             if method == "item/agentMessage/delta" and isinstance(params, dict):
                 delta = params.get("delta")
-                if isinstance(delta, str): chunks.append(delta)
+                if isinstance(delta, str):
+                    response_size += len(delta.encode("utf-8"))
+                    if response_size > 1024 * 1024:
+                        raise CodexProtocolError("respuesta incremental excede el límite seguro")
+                    chunks.append(delta)
+            elif isinstance(method, str):
+                observed.append(_neutral_event(method, params))
             if method != "turn/completed" or not isinstance(params, dict): continue
             completed = params.get("turn")
             if not isinstance(completed, dict): raise CodexProtocolError("turn/completed inválido")
@@ -173,4 +185,27 @@ class CodexAppServer:
             status = completed.get("status")
             if not isinstance(status, str): raise CodexProtocolError("turn/completed sin estado")
             error = completed.get("error") if isinstance(completed.get("error"), dict) else None
-            return CodexTurnResult(thread_id, completed_id, status, "".join(chunks), error)
+            text = "".join(chunks)
+            if text: observed.append({"type":"RESPONSE","payload":{"text":text},"provider_event_type":"item/agentMessage/delta"})
+            return CodexTurnResult(thread_id, completed_id, status, text, error, tuple(observed))
+
+
+def _neutral_event(method: str, params: Any) -> dict[str, Any]:
+    """Allowlist observable App Server data; never persist an arbitrary frame."""
+    if not isinstance(params, dict):
+        return {"type":"UNKNOWN_EVENT","payload":{},"provider_event_type":method}
+    if method.startswith("item/commandExecution/"):
+        keys=("itemId","command","cwd","status","exitCode","aggregatedOutput")
+        event_type="TOOL_RESULT" if method.endswith("completed") else "TOOL_STARTED"
+    elif method.startswith("item/fileChange/"):
+        keys=("itemId","status","changes","reason"); event_type="FILE_CHANGE"
+    elif "requestApproval" in method:
+        keys=("itemId","reason","command","cwd"); event_type="APPROVAL_REQUESTED"
+    elif method in {"thread/tokenUsage/updated","turn/tokenUsage/updated"}:
+        keys=("inputTokens","outputTokens","cachedInputTokens","reasoningTokens","totalTokens"); event_type="METRICS"
+    elif method=="turn/completed":
+        keys=(); event_type="TURN_FINISHED"
+    else:
+        keys=(); event_type="UNKNOWN_EVENT"
+    return {"type":event_type,"payload":{key:params[key] for key in keys if key in params},
+            "provider_event_type":method}

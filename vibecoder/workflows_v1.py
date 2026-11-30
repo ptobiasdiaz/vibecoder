@@ -169,7 +169,9 @@ class WorkflowService:
         session = self.workers.create_session(project["id"], agent, "PLAN", hashlib.sha256(prompt.encode()).hexdigest(), str(worker["id"]))
         attempt = self._begin_attempt("PLAN", issue_id, "scheduler")
         execution = self.workers.execute(str(session["id"]),
-            f"plan:{issue_id}:attempt:{attempt['attempt_number']}", prompt)
+            f"plan:{issue_id}:attempt:{attempt['attempt_number']}", prompt,
+            history_context={"conversation_key":f"issue:{issue_id}:planning","operation_type":"PLAN",
+                "issue_number":int(issue["issue_number"]),"attempt_id":str(attempt["id"])})
         self.repository.execute("UPDATE workflow_attempts SET provider_execution_id=?,updated_at=? WHERE id=?",
                                 (execution["id"],utc_now(),attempt["id"]))
         outcome = str(execution.get("outcome") or "UNKNOWN")
@@ -288,7 +290,10 @@ class WorkflowService:
         worker=self._ready_worker(); prompt=f"Implementa exclusivamente la tarea {task['logical_id']}: {task['description']}. Criterios: {task['acceptance_json']}. Trabaja en el workspace asignado. No uses GitHub, no hagas push ni merge."
         session=self.workers.create_session(str(task["project_id"]),str(task["agent_id"]),"TASK",hashlib.sha256(prompt.encode()).hexdigest(),str(worker["id"]),workspace_id)
         self.repository.execute("UPDATE task_runs SET workspace_id=?,session_id=?,status='RUNNING',updated_at=? WHERE id=?",(workspace_id,session["id"],utc_now(),run_id));self.repository.execute("UPDATE workflow_attempts SET workspace_id=?,session_id=?,updated_at=? WHERE id=?",(workspace_id,session["id"],utc_now(),attempt["id"]));self.repository.execute("UPDATE tasks SET status='RUNNING',updated_at=? WHERE id=?",(utc_now(),task_id))
-        execution=self.workers.execute(str(session["id"]),f"task:{task_id}:attempt:{attempt['attempt_number']}",prompt)
+        execution=self.workers.execute(str(session["id"]),f"task:{task_id}:attempt:{attempt['attempt_number']}",prompt,
+            history_context={"conversation_key":f"task:{task_id}","operation_type":"TASK",
+                "issue_number":int(task["issue_number"]),"plan_revision_id":str(task["plan_revision_id"]),
+                "task_id":task_id,"attempt_id":str(attempt["id"])})
         self.repository.execute("UPDATE task_runs SET execution_id=?,updated_at=? WHERE id=?",(execution["id"],utc_now(),run_id))
         self.repository.execute("UPDATE workflow_attempts SET provider_execution_id=?,updated_at=? WHERE id=?",(execution["id"],utc_now(),attempt["id"]))
         if execution.get("outcome")=="UNKNOWN":
@@ -336,7 +341,9 @@ class WorkflowService:
         if not row:raise NotFoundError("revisión no encontrada")
         existing=self.repository.query_one("SELECT * FROM corrections WHERE source_review_id=?",(review_id,))
         if existing and existing["status"]=="SUCCEEDED":return existing
-        execution=self.workers.execute(str(row["session_id"]),f"correction:{review_id}",f"Aplica únicamente este feedback autorizado de revisión: {row['body']}. No publiques ni hagas merge.")
+        execution=self.workers.execute(str(row["session_id"]),f"correction:{review_id}",f"Aplica únicamente este feedback autorizado de revisión: {row['body']}. No publiques ni hagas merge.",
+            history_context={"conversation_key":f"task:{row['task_id']}","operation_type":"CORRECTION",
+                "task_id":str(row["task_id"])})
         if execution.get("outcome")=="UNKNOWN":self._barrier(f"corrección incierta {execution['id']}");raise ConflictError("corrección UNKNOWN")
         if execution.get("outcome")!="SUCCEEDED":raise OperationError("corrección fallida")
         path=Path(str(row["path"]));self._git(path,"add","--all",":/");self._git(path,"-c","user.name=vibecoder","-c","user.email=vibecoder@localhost","-c","core.hooksPath=/dev/null","commit","--no-gpg-sign","--no-verify","-m","fix: address review feedback");sha=self._git(path,"rev-parse","HEAD").strip();token,_=self.identity.credential_for_internal_use();op=self._external("GIT_PUSH","review",review_id,f"correction-push:{review_id}:{sha}",sha)

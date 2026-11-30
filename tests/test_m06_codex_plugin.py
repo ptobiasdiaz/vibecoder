@@ -144,6 +144,8 @@ class CodexPluginTests(unittest.TestCase):
             turn = server.execute("hello")
             self.assertEqual((turn.thread_id, turn.turn_id, turn.status, turn.text),
                              ("thread-fixture", "turn-fixture", "completed", "done"))
+            self.assertEqual([event["type"] for event in turn.events],
+                             ["TURN_FINISHED", "RESPONSE"])
             server.resume_thread(turn.thread_id)
 
     def test_runtime_probe_login_execute_and_logout(self):

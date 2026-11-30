@@ -136,10 +136,16 @@ def _result(request: dict[str, Any]) -> dict[str, Any]:
         policy = _approval_policy(arguments)
         bridge = CodexApprovalBridge(str(arguments["session_id"]), str(arguments["execution_id"]),
             timeout=float(arguments.get("approval_timeout", 300)), approval_policy=policy)
+        history = RuntimeHistoryBridge(str(arguments.get("history_turn_id","")))
         try:
             with CodexAppServer(executable, codex_home, _workspace(), timeout=float(arguments.get("timeout", 600)),
-                                approval_policy=policy, approval_handler=bridge) as server:
+                                approval_policy=policy, approval_handler=bridge,
+                                event_observer=history) as server:
                 turn = server.execute(str(arguments["instructions"]), arguments.get("session_reference"))
+                if turn.text: history({"type":"RESPONSE","payload":{"text":turn.text},
+                    "provider_event_type":"item/agentMessage/consolidated"})
+                if turn.error: history({"type":"ERROR","payload":turn.error,
+                    "provider_event_type":"turn/completed:error"})
         except (TimeoutError, EOFError, OSError, CodexProtocolError) as exc:
             return {"outcome": "UNKNOWN", "error_category": type(exc).__name__}
         if bridge.residual_requests:
@@ -154,7 +160,8 @@ def _result(request: dict[str, Any]) -> dict[str, Any]:
         elif category == "QUOTA_OR_RATE_LIMIT": outcome = "WAITING_QUOTA"
         return {"outcome": outcome, "provider_session_reference": turn.thread_id,
                 "provider_execution_reference": turn.turn_id,
-                "structured_result": {"text": turn.text}, "error_category": category}
+                "structured_result": {"text": turn.text}, "error_category": category,
+                "history_events": [] if history.available else list(turn.events)}
     if operation in {"observe", "cancel"}:
         return {"outcome": "UNSUPPORTED", "error_category": "CAPABILITY_UNVERIFIED"}
     raise ValueError("unknown operation")
@@ -218,6 +225,22 @@ class CodexApprovalBridge:
     def confirm(self, approval_id: str) -> None:
         if not approval_id: return
         self.client.request("approval.confirm", {"approval_id": approval_id, "delivered": True, "diagnostic": None})
+
+
+class RuntimeHistoryBridge:
+    """Send allowlisted events incrementally over the authenticated runtime socket."""
+    def __init__(self, turn_id: str, client: RuntimeApprovalClient | None = None):
+        self.turn_id=turn_id; self.client=client or RuntimeApprovalClient(); self.available=bool(turn_id)
+        self.sequence=0
+
+    def __call__(self, event: dict[str, Any]) -> None:
+        if not self.available: return
+        self.sequence+=1
+        try:
+            self.client.request("history.append",{"turn_id":self.turn_id,"event":event,
+                "deduplication_key":f"provider:{self.sequence}"})
+        except Exception as exc:
+            raise CodexProtocolError("no se pudo persistir el evento histórico") from exc
 
 
 def _approval_policy(arguments: dict[str, Any]) -> str:

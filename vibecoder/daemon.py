@@ -7,6 +7,7 @@ import os
 import signal
 import socket
 import socketserver
+import sqlite3
 import stat
 import struct
 import sys
@@ -287,7 +288,11 @@ class VibecoderDaemon:
             while not self.stopping:
                 self.server.handle_request()
                 if self.monitor is not None:
-                    self.monitor.cycle()
+                    try:self.monitor.cycle()
+                    except sqlite3.OperationalError:
+                        # A history callback may briefly own SQLite's writer
+                        # slot. Connectivity probing is advisory and retries.
+                        continue
         finally:
             self.close()
 

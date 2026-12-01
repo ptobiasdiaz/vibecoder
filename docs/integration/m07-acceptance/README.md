@@ -46,6 +46,13 @@ posterior reveló `M079-D05`: dos mensajes de agente se concatenaban, aunque el
 reconciliación explícita reutilizará el comentario ya autorizado después de
 instalar `acceptance4`.
 
+Durante el intento recuperado con `acceptance4`, `M079-D06` provocó contención
+SQLite entre el callback incremental y el monitor. El daemon se reinició y el
+intento quedó correctamente en `UNKNOWN`; no se creó rollout nuevo, por lo que
+no se repetirá hasta registrar esa evidencia. La corrección adopta WAL, amplía
+el `busy_timeout` a 30 segundos y evita que un sondeo GitHub diferible derribe
+el proceso principal.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,

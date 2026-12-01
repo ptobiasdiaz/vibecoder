@@ -159,6 +159,8 @@ class AgentHistoryTests(unittest.TestCase):
         self.assertEqual(self.history.statistics(self.agent.id)["turns"],1)
         self.assertEqual(self.repo.integrity_check(),["ok"])
         self.assertEqual(list(self.repo.connection.execute("PRAGMA foreign_key_check")),[])
+        self.assertEqual(self.repo.connection.execute("PRAGMA journal_mode").fetchone()[0],"wal")
+        self.assertEqual(self.repo.connection.execute("PRAGMA busy_timeout").fetchone()[0],30000)
 
     def test_backup_restore_preserves_export_without_native_session(self):
         turn=self.begin(); self.history.append(turn["id"],"RESPONSE","PROVIDER",{"text":"persisted"}); self.history.finish(turn["id"],"SUCCEEDED")

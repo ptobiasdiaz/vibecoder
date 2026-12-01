@@ -64,7 +64,12 @@ class SQLiteRepository:
         self.connection = sqlite3.connect(self.path, isolation_level=None)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys=ON")
-        self.connection.execute("PRAGMA busy_timeout=5000")
+        self.connection.execute("PRAGMA busy_timeout=30000")
+        # Runtime history callbacks use independent authenticated connections.
+        # WAL lets their short durable writes coexist with daemon reads; the
+        # bounded busy timeout serializes the remaining single-writer windows.
+        if self.connection.execute("PRAGMA journal_mode").fetchone()[0].casefold() != "wal":
+            self.connection.execute("PRAGMA journal_mode=WAL")
         self._savepoint_index = 0
         if kind is DatabaseKind.NEW:
             try:

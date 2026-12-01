@@ -32,13 +32,15 @@ from .worker_runtime import (DirectProcessLauncher, RuntimeLaunchSpec,
 _NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
 APPROVAL_POLICIES = frozenset({"autonomous", "manual"})
 _TRANSITIONS = {
-    WorkerStatus.INSTALLING: {WorkerStatus.AUTHENTICATION_REQUIRED, WorkerStatus.VERIFYING, WorkerStatus.ERROR},
-    WorkerStatus.AUTHENTICATION_REQUIRED: {WorkerStatus.VERIFYING, WorkerStatus.DISABLED, WorkerStatus.ERROR},
-    WorkerStatus.VERIFYING: {WorkerStatus.READY, WorkerStatus.UNAVAILABLE, WorkerStatus.AUTHENTICATION_REQUIRED, WorkerStatus.ERROR},
-    WorkerStatus.READY: {WorkerStatus.UNAVAILABLE, WorkerStatus.DISABLED, WorkerStatus.ERROR, WorkerStatus.VERIFYING},
-    WorkerStatus.UNAVAILABLE: {WorkerStatus.VERIFYING, WorkerStatus.DISABLED, WorkerStatus.ERROR},
-    WorkerStatus.DISABLED: {WorkerStatus.VERIFYING},
-    WorkerStatus.ERROR: {WorkerStatus.VERIFYING, WorkerStatus.DISABLED},
+    WorkerStatus.INSTALLING: {WorkerStatus.AUTHENTICATION_REQUIRED, WorkerStatus.VERIFYING, WorkerStatus.ERROR, WorkerStatus.DRAINING},
+    WorkerStatus.AUTHENTICATION_REQUIRED: {WorkerStatus.VERIFYING, WorkerStatus.DISABLED, WorkerStatus.ERROR, WorkerStatus.DRAINING},
+    WorkerStatus.VERIFYING: {WorkerStatus.READY, WorkerStatus.UNAVAILABLE, WorkerStatus.AUTHENTICATION_REQUIRED, WorkerStatus.ERROR, WorkerStatus.DRAINING},
+    WorkerStatus.READY: {WorkerStatus.UNAVAILABLE, WorkerStatus.DISABLED, WorkerStatus.ERROR, WorkerStatus.VERIFYING, WorkerStatus.DRAINING},
+    WorkerStatus.UNAVAILABLE: {WorkerStatus.VERIFYING, WorkerStatus.DISABLED, WorkerStatus.ERROR, WorkerStatus.DRAINING},
+    WorkerStatus.DISABLED: {WorkerStatus.VERIFYING, WorkerStatus.DRAINING},
+    WorkerStatus.ERROR: {WorkerStatus.VERIFYING, WorkerStatus.DISABLED, WorkerStatus.DRAINING},
+    WorkerStatus.DRAINING: {WorkerStatus.RETIRED},
+    WorkerStatus.RETIRED: set(),
 }
 
 
@@ -59,6 +61,7 @@ class ProvisionedIdentity:
 
 class WorkerIdentityProvisioner(Protocol):
     def prepare(self, worker_id: str, storage_root: Path, admin_gid: int | None) -> ProvisionedIdentity: ...
+    def retire(self, worker_id: str, unix_user: str, storage_path: Path) -> Mapping[str, Any]: ...
 
 
 class PluginExecutableManager(Protocol):
@@ -89,6 +92,10 @@ class PreprovisionedUnixIdentity:
             raise OperationError("directorio temporal del worker inseguro")
         return ProvisionedIdentity(user, path, "UNIX_USER_SYSTEMD", True)
 
+    def retire(self, worker_id: str, unix_user: str, storage_path: Path) -> Mapping[str, Any]:
+        raise OperationError("el daemon no dispone del helper privilegiado para retirar el worker",
+                             details={"category":"RETIREMENT_HELPER_UNAVAILABLE"})
+
 class PrivilegedUnixIdentityProvisioner:
     """Ask the fixed-policy root launcher to create exactly one worker UID."""
     def __init__(self, client: Any): self.client=client
@@ -96,6 +103,8 @@ class PrivilegedUnixIdentityProvisioner:
         value=self.client.provision(worker_id);path=Path(str(value["storage_path"]));expected=storage_root/worker_id
         if path!=expected:raise OperationError("launcher devolvió storage inesperado")
         return ProvisionedIdentity(str(value["unix_user"]),path,"UNIX_USER_SYSTEMD",True)
+    def retire(self, worker_id: str, unix_user: str, storage_path: Path) -> Mapping[str, Any]:
+        return self.client.deprovision(worker_id, unix_user, storage_path)
 
 
 class WorkerService:
@@ -112,6 +121,7 @@ class WorkerService:
         self._authentication_jobs: dict[str, concurrent.futures.Future[dict[str, Any]]] = {}
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="worker-auth")
         self._recover_interrupted()
+        self.progress_retirements()
 
     def close(self) -> None:
         """Stop accepting authentication jobs; systemd owns cleanup of active units."""
@@ -119,6 +129,8 @@ class WorkerService:
 
     def _recover_interrupted(self) -> None:
         now = utc_now()
+        self.repository.execute("UPDATE worker_retirement_steps SET status='UNKNOWN',error_category='DAEMON_RESTART',updated_at=? WHERE status='RUNNING'",(now,))
+        self.repository.execute("UPDATE worker_retirements SET state='BLOCKED',last_error_category='DAEMON_RESTART',updated_at=? WHERE state='CLEANING'",(now,))
         for row in self.repository.query_all("SELECT id,worker_id FROM worker_registration_operations WHERE status='RUNNING'"):
             self.repository.execute("UPDATE worker_registration_operations SET status='FAILED',error_category='DAEMON_RESTART',updated_at=? WHERE id=?", (now, row["id"]))
             if row["worker_id"]:
@@ -209,11 +221,113 @@ class WorkerService:
             raise
 
     def list(self) -> list[dict[str, Any]]:
-        rows = self.repository.query_all("SELECT w.*,i.unix_user,i.isolation_kind,COALESCE(p.policy,'manual') AS approval_policy FROM workers w JOIN worker_runtime_identities i ON i.worker_id=w.id LEFT JOIN worker_approval_policies p ON p.worker_id=w.id ORDER BY w.name COLLATE NOCASE")
+        rows = self.repository.query_all("""SELECT w.*,i.unix_user,i.isolation_kind,COALESCE(p.policy,'manual') AS approval_policy,
+            r.id retirement_id,r.state retirement_state,r.phase retirement_phase,r.blockers_json,
+            r.last_error_category retirement_error,r.requested_by retirement_requested_by,
+            r.requested_at retirement_requested_at,r.completed_at retirement_completed_at
+            FROM workers w JOIN worker_runtime_identities i ON i.worker_id=w.id
+            LEFT JOIN worker_approval_policies p ON p.worker_id=w.id
+            LEFT JOIN worker_retirements r ON r.worker_id=w.id ORDER BY w.name COLLATE NOCASE""")
         return [self._public(x) for x in rows]
 
     def get(self, query: str) -> dict[str, Any]:
         return ResourceResolver(id_of=lambda x: x["id"], name_of=lambda x: x["name"]).resolve(query, self.list())
+
+    def remove(self, query: str, actor: str) -> dict[str, Any]:
+        """Persist DRAINING first, then advance only through provably safe phases."""
+        item=self.get(query);now=utc_now()
+        retirement_id=str(uuid.uuid4())
+        with self.repository.transaction():
+            previous=self.repository.query_one("SELECT * FROM worker_retirements WHERE worker_id=?",(item["id"],))
+            if previous:retirement_id=str(previous["id"])
+            else:
+                current=self.repository.query_one("SELECT status FROM workers WHERE id=?",(item["id"],))
+                if not current:raise NotFoundError("worker no encontrado")
+                if current["status"]==WorkerStatus.RETIRED.value:raise ConflictError("worker ya retirado")
+                self.repository.execute("UPDATE workers SET status='DRAINING',updated_at=? WHERE id=? AND status<>'RETIRED'",(now,item["id"]))
+                self.repository.execute("INSERT INTO worker_retirements VALUES(?,?,?,'WAITING','REQUESTED','[]',NULL,?,?,NULL)",(retirement_id,item["id"],actor,now,now))
+        if previous:
+            result=self.progress_retirement(str(item["id"]))
+            return {**result,"changed":False,"previously_requested":True}
+        self._audit(actor,"worker.remove",str(item["id"]),"ACCEPTED",{"retirement_id":retirement_id})
+        return {**self.progress_retirement(str(item["id"])),"changed":True,"previously_requested":False}
+
+    def progress_retirements(self) -> list[dict[str, Any]]:
+        results=[]
+        for row in self.repository.query_all("SELECT worker_id FROM worker_retirements WHERE state<>'COMPLETED' ORDER BY requested_at"):
+            results.append(self.progress_retirement(str(row["worker_id"])))
+        return results
+
+    def progress_retirement(self, query: str) -> dict[str, Any]:
+        item=self.get(query);retirement=self.repository.query_one("SELECT * FROM worker_retirements WHERE worker_id=?",(item["id"],))
+        if not retirement:raise NotFoundError("retirada no solicitada")
+        if retirement["state"]=="COMPLETED":return self.get(str(item["id"]))
+        running=self.repository.query_one("SELECT 1 FROM worker_retirement_steps WHERE retirement_id=? AND status='RUNNING'",(retirement["id"],))
+        if retirement["state"]=="CLEANING" and running:return self.get(str(item["id"]))
+        blockers=self._retirement_blockers(str(item["id"]))
+        if blockers:
+            now=utc_now();self.repository.execute("UPDATE worker_retirements SET state='WAITING',phase='WAITING_FOR_OPERATIONS',blockers_json=?,last_error_category=NULL,updated_at=? WHERE id=?",(json.dumps(blockers,sort_keys=True),now,retirement["id"]));return self.get(str(item["id"]))
+        # Claim cleanup and its durable external-operation intent in one
+        # write transaction.  A concurrent daemon/service then observes the
+        # RUNNING step and cannot invoke the destructive adapter a second time.
+        claimed=False
+        now=utc_now()
+        with self.repository.transaction():
+            current=self.repository.query_one("SELECT state FROM worker_retirements WHERE id=?",(retirement["id"],))
+            running=self.repository.query_one("SELECT 1 FROM worker_retirement_steps WHERE retirement_id=? AND status='RUNNING'",(retirement["id"],))
+            if not (current and current["state"]=="CLEANING" and running):
+                self.repository.execute("UPDATE worker_retirements SET state='CLEANING',phase='INVALIDATING_NATIVE_RESOURCES',blockers_json='[]',last_error_category=NULL,updated_at=? WHERE id=?",(now,retirement["id"]))
+                self.repository.execute("UPDATE native_session_handles SET availability='UNAVAILABLE',logical_status='INVALID',invalidated_at=COALESCE(invalidated_at,?),invalidation_reason=COALESCE(invalidation_reason,'WORKER_RETIRED') WHERE worker_id=? AND availability<>'AMBIGUOUS'",(now,item["id"]))
+                self.repository.execute("UPDATE provider_sessions SET status='UNAVAILABLE',updated_at=? WHERE worker_id=? AND status='ACTIVE'",(now,item["id"]))
+                self._retirement_step(str(retirement["id"]),"REMOVE_PRIVATE_RESOURCES","RUNNING",{})
+                self.repository.execute("UPDATE worker_retirements SET phase='REMOVING_PRIVATE_RESOURCES',updated_at=? WHERE id=?",(now,retirement["id"]))
+                claimed=True
+        if not claimed:return self.get(str(item["id"]))
+        try:
+            evidence=dict(self.provisioner.retire(str(item["id"]),str(item["unix_user"]),Path(str(item["storage_path"]))))
+        except Exception as exc:
+            category=str((getattr(exc,"details",{}) or {}).get("category") or type(exc).__name__)
+            ambiguous=category.endswith("UNKNOWN") or category in {"LAUNCHER_UNAVAILABLE","TimeoutError"}
+            self._retirement_step(str(retirement["id"]),"REMOVE_PRIVATE_RESOURCES","UNKNOWN" if ambiguous else "FAILED",{},category)
+            self.repository.execute("UPDATE worker_retirements SET state='BLOCKED',last_error_category=?,updated_at=? WHERE id=?",(category,utc_now(),retirement["id"]));return self.get(str(item["id"]))
+        self._retirement_step(str(retirement["id"]),"REMOVE_PRIVATE_RESOURCES","SUCCEEDED",evidence)
+        now=utc_now()
+        with self.repository.transaction():
+            self.repository.execute("UPDATE worker_retirements SET state='CLEANING',phase='FINALIZING',updated_at=? WHERE id=?",(now,retirement["id"]))
+            self.repository.execute("UPDATE workers SET status='RETIRED',config_json='{}',active_executions=0,last_error=NULL,updated_at=? WHERE id=? AND status='DRAINING'",(now,item["id"]))
+            self.repository.execute("DELETE FROM worker_secret_references WHERE worker_id=?",(item["id"],))
+            self.repository.execute("UPDATE worker_retirements SET state='COMPLETED',phase='COMPLETED',blockers_json='[]',last_error_category=NULL,updated_at=?,completed_at=? WHERE id=?",(now,now,retirement["id"]))
+        self._retirement_step(str(retirement["id"]),"FINALIZE","SUCCEEDED",{"tombstone":True})
+        self._audit(str(retirement["requested_by"]),"worker.remove.completed",str(item["id"]),"SUCCEEDED",{"retirement_id":retirement["id"]})
+        return self.get(str(item["id"]))
+
+    def _retirement_blockers(self, worker_id: str) -> list[dict[str, Any]]:
+        blockers=[]
+        if self.repository.query_one("SELECT 1 FROM operational_pauses WHERE released_at IS NULL LIMIT 1"):
+            blockers.append({"kind":"ADMINISTRATIVE_PAUSE","count":1})
+        worker=self.repository.query_one("SELECT active_executions FROM workers WHERE id=?",(worker_id,))
+        if worker and int(worker["active_executions"]):blockers.append({"kind":"ACTIVE_EXECUTIONS","count":int(worker["active_executions"])})
+        checks=(
+            ("PROVIDER_EXECUTION","SELECT count(*) n FROM provider_executions WHERE worker_id=? AND (state<>'FINISHED' OR outcome='UNKNOWN')"),
+            ("AGENT_LEASE","SELECT count(*) n FROM agent_execution_leases WHERE worker_id=? AND status IN ('RESERVED','ACTIVE','UNKNOWN')"),
+            ("RUNTIME_APPROVAL","SELECT count(*) n FROM runtime_approval_requests WHERE worker_id=? AND status IN ('PENDING','DECISION_RECORDED','DELIVERING','UNKNOWN')"),
+            ("AUTHENTICATION","SELECT count(*) n FROM worker_authentication_operations WHERE worker_id=? AND status='RUNNING'"),
+            ("SESSION_UNCERTAIN","SELECT count(*) n FROM provider_sessions WHERE worker_id=? AND status IN ('CREATING','UNKNOWN')"),
+            ("NATIVE_HANDLE_AMBIGUOUS","SELECT count(*) n FROM native_session_handles WHERE worker_id=? AND availability='AMBIGUOUS'"),
+            ("EXTERNAL_UNKNOWN","""SELECT count(DISTINCT o.id) n FROM external_operations o WHERE o.status='UNKNOWN' AND (
+                EXISTS(SELECT 1 FROM task_runs tr JOIN provider_executions e ON e.id=tr.execution_id WHERE o.source_type='task' AND tr.task_id=o.source_id AND e.worker_id=?) OR
+                EXISTS(SELECT 1 FROM review_events rv JOIN pull_requests pr ON pr.id=rv.pull_request_id JOIN task_runs tr ON tr.task_id=pr.task_id JOIN provider_executions e ON e.id=tr.execution_id WHERE o.source_type='review' AND rv.id=o.source_id AND e.worker_id=?))"""),
+        )
+        for kind,sql in checks:
+            parameters=(worker_id,worker_id) if kind=="EXTERNAL_UNKNOWN" else (worker_id,)
+            count=int(self.repository.query_one(sql,parameters)["n"])
+            if count:blockers.append({"kind":kind,"count":count})
+        return blockers
+
+    def _retirement_step(self, retirement_id: str, phase: str, status: str, evidence: Mapping[str, Any], error: str | None=None) -> None:
+        now=utc_now();self.repository.execute("""INSERT INTO worker_retirement_steps VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(retirement_id,phase) DO UPDATE SET status=excluded.status,evidence_json=excluded.evidence_json,error_category=excluded.error_category,updated_at=excluded.updated_at""",
+            (str(uuid.uuid4()),retirement_id,phase,status,json.dumps(dict(evidence),sort_keys=True),error,now,now))
 
     def disable(self, query: str, actor: str) -> dict[str, Any]:
         item = self.get(query)
@@ -251,6 +365,8 @@ class WorkerService:
 
     def probe(self, query: str, actor: str = "daemon") -> dict[str, Any]:
         item = self.get(query); plugin = self.plugins.resolve(f"{item['plugin_id']}@{item['plugin_version']}")
+        if item["status"] in {WorkerStatus.DRAINING.value,WorkerStatus.RETIRED.value}:
+            raise ConflictError("worker en retirada no verificable")
         spec = self._spec(item, plugin)
         try:
             result = self.launcher.invoke(spec, runtime_request(spec, "probe",
@@ -399,6 +515,7 @@ class WorkerService:
                         provenance={"execution_id": execution["id"], "mode": decision["mode"]})
             leases.finish(str(lease["id"]), token, generation, outcome=outcome,
                           reason=f"PROVIDER_{outcome}")
+            self.progress_retirement(worker.id) if self.repository.query_one("SELECT 1 FROM worker_retirements WHERE worker_id=? AND state<>'COMPLETED'",(worker.id,)) else None
             return execution
         except Exception:
             current = leases.get(str(lease["id"]))
@@ -409,6 +526,8 @@ class WorkerService:
                 leases.finish(str(lease["id"]), token, generation,
                     outcome="UNKNOWN" if ambiguous else "FAILED",
                     reason="HYBRID_EXECUTION_EXCEPTION")
+            if 'worker' in locals() and self.repository.query_one("SELECT 1 FROM worker_retirements WHERE worker_id=? AND state<>'COMPLETED'",(worker.id,)):
+                self.progress_retirement(worker.id)
             raise
 
     def create_session(self, project_id: str, agent_id: str, purpose: str, context_hash: str,
@@ -419,9 +538,12 @@ class WorkerService:
         plugin = self.plugins.resolve(f"{item['plugin_id']}@{item['plugin_version']}")
         spec = self._spec(item, plugin, workspace_id, project_id)
         session_id, now = str(uuid.uuid4()), utc_now()
-        self.repository.execute("INSERT INTO provider_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (session_id, project_id, agent_id, item["id"], workspace_id, purpose, context_hash,
-             None, "CREATING", "{}", now, now))
+        with self.repository.transaction():
+            current=self.repository.query_one("SELECT status FROM workers WHERE id=?",(item["id"],))
+            if not current or current["status"]!="READY":raise ConflictError("worker no utilizable")
+            self.repository.execute("INSERT INTO provider_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (session_id, project_id, agent_id, item["id"], workspace_id, purpose, context_hash,
+                 None, "CREATING", "{}", now, now))
         effective_policy = approval_policy or item["approval_policy"]
         if effective_policy not in {"manual","autonomous","restricted"}: raise ValidationError("política de aprobación no válida")
         try:
@@ -458,6 +580,14 @@ class WorkerService:
         session = self.repository.query_one("SELECT * FROM provider_sessions WHERE id=?", (session_id,))
         if not session or session["status"] != "ACTIVE": raise ConflictError("sesión no utilizable")
         item = self.get(str(session["worker_id"])); plugin = self.plugins.resolve(f"{item['plugin_id']}@{item['plugin_version']}")
+        if item["status"]==WorkerStatus.RETIRED.value:raise ConflictError("worker retirado")
+        if item["status"]==WorkerStatus.DRAINING.value:
+            if not lease_authorization:raise ConflictError("worker DRAINING no admite ejecuciones nuevas")
+            lease_id,lease_token,generation=lease_authorization
+            authorized=self.repository.query_one("""SELECT l.id FROM agent_execution_leases l JOIN worker_retirements r ON r.worker_id=l.worker_id
+                WHERE l.id=? AND l.lease_token=? AND l.generation=? AND l.worker_id=? AND l.status='ACTIVE' AND l.acquired_at<=r.requested_at""",
+                (lease_id,lease_token,generation,item["id"]))
+            if not authorized:raise ConflictError("la ejecución no precede a la retirada")
         if not 1 <= approval_timeout <= 840: raise ValueError("timeout de aprobación no válido")
         # Waiting for a human approval must not consume the execution budget.
         # The launcher needs enough wall-clock time for both phases because it
@@ -475,6 +605,15 @@ class WorkerService:
             issue_number=context.get("issue_number"),plan_revision_id=context.get("plan_revision_id"),
             task_id=context.get("task_id"))
         with self.repository.transaction():
+            current_worker=self.repository.query_one("SELECT status FROM workers WHERE id=?",(item["id"],))
+            if not current_worker or current_worker["status"]==WorkerStatus.RETIRED.value:raise ConflictError("worker retirado")
+            if current_worker["status"]==WorkerStatus.DRAINING.value:
+                if not lease_authorization:raise ConflictError("worker DRAINING no admite ejecuciones nuevas")
+                lease_id,lease_token,generation=lease_authorization
+                authorized=self.repository.query_one("""SELECT l.id FROM agent_execution_leases l JOIN worker_retirements r ON r.worker_id=l.worker_id
+                    WHERE l.id=? AND l.lease_token=? AND l.generation=? AND l.worker_id=? AND l.status='ACTIVE' AND l.acquired_at<=r.requested_at""",
+                    (lease_id,lease_token,generation,item["id"]))
+                if not authorized:raise ConflictError("la ejecución no precede a la retirada")
             turn=history.begin_turn(str(conversation["id"]),worker_id=str(item["id"]),
                 provider=str(item["plugin_id"]),prompt=instructions,
                 requested_model=context.get("requested_model"),issue_number=context.get("issue_number"),
@@ -546,18 +685,23 @@ class WorkerService:
 
     def authentication_methods(self, query: str) -> dict[str, Any]:
         item = self.get(query); plugin = self.plugins.resolve(f"{item['plugin_id']}@{item['plugin_version']}")
+        if item["status"] in {WorkerStatus.DRAINING.value,WorkerStatus.RETIRED.value}:raise ConflictError("worker en retirada")
         spec = self._spec(item, plugin)
         return self.launcher.invoke(spec, runtime_request(spec, "authentication_methods",
             {"runtime_config": item["configuration"]}))
 
     def start_login(self, query: str, actor: str, *, timeout: float = 600.0) -> dict[str, Any]:
         item = self.get(query); plugin = self.plugins.resolve(f"{item['plugin_id']}@{item['plugin_version']}")
+        if item["status"] in {WorkerStatus.DRAINING.value,WorkerStatus.RETIRED.value}:raise ConflictError("worker en retirada")
         spec = replace(self._spec(item, plugin), timeout=timeout + 15)
         running = self.repository.query_one("SELECT id FROM worker_authentication_operations WHERE worker_id=? AND status='RUNNING'", (item["id"],))
         if running: return {"operation_id": running["id"], "status": "RUNNING", "changed": False}
         operation_id, now = str(uuid.uuid4()), utc_now()
-        self.repository.execute("INSERT INTO worker_authentication_operations VALUES(?,?,'RUNNING','{}',NULL,?,?)",
-            (operation_id, item["id"], now, now))
+        with self.repository.transaction():
+            current=self.repository.query_one("SELECT status FROM workers WHERE id=?",(item["id"],))
+            if not current or current["status"] in {WorkerStatus.DRAINING.value,WorkerStatus.RETIRED.value}:raise ConflictError("worker en retirada")
+            self.repository.execute("INSERT INTO worker_authentication_operations VALUES(?,?,'RUNNING','{}',NULL,?,?)",
+                (operation_id, item["id"], now, now))
         request = runtime_request(spec, "login", {"runtime_config": item["configuration"], "timeout": timeout})
         self._authentication_jobs[operation_id] = self._executor.submit(self.launcher.invoke, spec, request)
         self._audit(actor, "worker.login.start", item["id"], "SUCCEEDED", {"operation_id": operation_id})
@@ -609,6 +753,7 @@ class WorkerService:
 
     def logout(self, query: str, actor: str) -> dict[str, Any]:
         item = self.get(query); plugin = self.plugins.resolve(f"{item['plugin_id']}@{item['plugin_version']}")
+        if item["status"] in {WorkerStatus.DRAINING.value,WorkerStatus.RETIRED.value}:raise ConflictError("worker en retirada")
         spec = self._spec(item, plugin)
         result = self.launcher.invoke(spec, runtime_request(spec, "logout", {"runtime_config": item["configuration"]}))
         if result.get("outcome") == "SUCCEEDED":
@@ -629,6 +774,8 @@ class WorkerService:
         outcome = ExecutionOutcome(str(result["outcome"]))
         self.repository.execute("UPDATE provider_executions SET outcome=?,result_json=?,reconciliation_json=?,updated_at=? WHERE id=?",
             (outcome.value, json.dumps(result.get("structured_result", {})), json.dumps({"observed": True}), utc_now(), execution_id))
+        if self.repository.query_one("SELECT 1 FROM worker_retirements WHERE worker_id=? AND state<>'COMPLETED'",(execution["worker_id"],)):
+            self.progress_retirement(str(execution["worker_id"]))
         return self.repository.query_one("SELECT * FROM provider_executions WHERE id=?", (execution_id,)) or {}
 
     def cancel(self, execution_id: str, *, mode: str = "success") -> dict[str, Any]:
@@ -661,6 +808,9 @@ class WorkerService:
     def _set_status(self, worker_id: str, status: WorkerStatus, error: str | None, capabilities: frozenset[PluginCapability]) -> None:
         now = utc_now()
         with self.repository.transaction():
+            current=self.repository.query_one("SELECT status FROM workers WHERE id=?",(worker_id,))
+            if not current:raise NotFoundError("worker no encontrado")
+            if current["status"] in {WorkerStatus.DRAINING.value,WorkerStatus.RETIRED.value}:return
             self.repository.execute("UPDATE workers SET status=?,last_checked_at=?,last_error=?,updated_at=? WHERE id=?", (status.value, now, error, now, worker_id))
             self.repository.execute("DELETE FROM worker_capabilities WHERE worker_id=?", (worker_id,))
             for capability in capabilities:
@@ -686,6 +836,9 @@ class WorkerService:
 
     def _public(self, row: Mapping[str, Any]) -> dict[str, Any]:
         result = dict(row); result["configuration"] = json.loads(result.pop("config_json"))
+        if result.get("blockers_json") is not None:result["retirement_blockers"]=json.loads(result.pop("blockers_json"))
+        result["administrative_state"]=("RETIRED" if result.get("retirement_state")=="COMPLETED" or result.get("status")==WorkerStatus.RETIRED.value else "DRAINING" if result.get("retirement_id") or result.get("status")==WorkerStatus.DRAINING.value else "ACTIVE")
+        result["operational_availability"]=str(result["status"])
         result["capabilities"] = [x["capability"] for x in self.repository.query_all("SELECT capability FROM worker_capabilities WHERE worker_id=? ORDER BY capability", (row["id"],))]
         return result
 

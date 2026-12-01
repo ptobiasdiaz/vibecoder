@@ -238,6 +238,19 @@ vibecoder worker set codex-1 --approval-policy autonomous
 red y sin privilegios. `manual` conserva el broker por acción. Ninguna opción
 aprueba planes ni merges.
 
+Para retirar un worker sin cancelar agentes ni trabajo aprobado:
+
+```bash
+vibecoder worker remove codex-1
+vibecoder worker status codex-1
+```
+
+`DRAINING` significa que no recibe trabajo nuevo y espera o reconcilia
+operaciones anteriores. `RETIRED` conserva su identidad histórica, pero no
+aporta capacidad. No existe retirada forzada. La autenticación local se elimina
+al completar; una revocación remota debe realizarse separadamente en el
+proveedor cuando sea necesaria.
+
 ## 8. Crear el repositorio de ejemplo
 
 En GitHub, cree `vibecoder-tutorial`, público o privado, dentro del alcance del

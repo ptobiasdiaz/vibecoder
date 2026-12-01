@@ -48,3 +48,9 @@ vibecoder doctor
 Nunca edite SQLite ni elimine el directorio de recuperación para sortear una
 barrera. Una operación externa o inferencia `UNKNOWN` requiere evidencia y no
 se reintenta automáticamente.
+
+Desde esquema v8, el backup conserva retiradas DRAINING/RETIRED, fases,
+impedimentos y evidencia. Restaurar SQLite no demuestra que usuarios, systemd o
+directorios correspondan al snapshot: la pausa administrativa impide limpieza
+destructiva hasta reconciliar el entorno restaurado. Un tombstone RETIRED no
+reaprovisiona automáticamente un worker.

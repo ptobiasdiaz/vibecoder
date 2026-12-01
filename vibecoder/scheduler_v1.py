@@ -57,6 +57,9 @@ class PersistentScheduler:
         return len(rows)
 
     def cycle(self) -> dict[str, Any] | None:
+        workers=getattr(self.workflows,"workers",None)
+        if workers is not None and hasattr(workers,"progress_retirements"):
+            workers.progress_retirements()
         if self._blocked(): return None
         self.ensure_poll_jobs(); job=self._claim()
         if not job:return None

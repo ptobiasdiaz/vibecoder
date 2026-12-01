@@ -119,6 +119,11 @@ class PrivilegedWorkerLauncherClient:
         payload={"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),"worker_id":worker_id,"operation":"provision","arguments":{}}
         return self._exchange(payload)
 
+    def deprovision(self, worker_id: str, unix_user: str, storage_path: Path) -> dict[str, Any]:
+        payload={"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),"worker_id":worker_id,
+            "operation":"deprovision","arguments":{"unix_user":unix_user,"storage_path":str(storage_path)}}
+        return self._exchange(payload)
+
     def snapshot_workers(self, destination: Path) -> dict[str, Any]:
         payload={"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),"worker_id":"maintenance","operation":"snapshot_workers","arguments":{"destination":str(destination)}}
         return self._exchange(payload)

@@ -255,6 +255,8 @@ def _worker_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
         return "worker.set-policy", {"worker": values[1], "approval_policy": args.approval_policy}
     if len(values) == 2 and values[0] == "status":
         return "worker.status", {"worker": values[1]}
+    if len(values) == 2 and values[0] == "remove":
+        return "worker.remove", {"worker": values[1]}
     if len(values) == 2 and values[1] in {"status", "enable", "disable", "login", "logout", "verify"}:
         return f"worker.{values[1]}", {"worker": values[0]}
     raise RuntimeError("acción o argumentos de worker no válidos")
@@ -279,7 +281,12 @@ def _print_worker(args: argparse.Namespace, result: Mapping[str, Any]) -> None:
     for item in items:
         if args.long_output or args.worker_args != ["list"]:
             print(f"{item['name']}  {item['id']}  {item['plugin_id']}@{item['plugin_version']}  {item['status']}")
+            print(f"  Estado administrativo: {item.get('administrative_state', 'ACTIVE')}")
             print(f"  Política de aprobación: {item.get('approval_policy', 'manual')}")
+            if item.get("retirement_state"):
+                print(f"  Retirada: {item['retirement_state']} — fase {item.get('retirement_phase')}")
+                if item.get("retirement_blockers"): print("  Impedimentos: " + json.dumps(item["retirement_blockers"],ensure_ascii=False,sort_keys=True))
+                if item.get("retirement_error"): print(f"  Error de retirada: {item['retirement_error']}")
             if item.get("last_error"): print(f"  Diagnóstico: {item['last_error']}")
         else: print(f"{item['name']}  {item['status']}")
 

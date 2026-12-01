@@ -19,6 +19,7 @@ from .worker_runtime import RuntimeLaunchSpec, SystemdWorkerLauncher
 
 DEFAULT_SOCKET = Path("/run/vibecoder/worker-launch.sock")
 _WORKER_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+_DEPROVISION_LOCK = threading.Lock()
 
 
 def receive_frame(connection: socket.socket) -> bytes:
@@ -72,6 +73,61 @@ def provision_worker(worker_id: str) -> dict[str, Any]:
         if path.is_symlink():raise RuntimeError("storage worker contiene symlink")
         path.mkdir(mode=0o700,exist_ok=True);os.chown(path,account.pw_uid,account.pw_gid);os.chmod(path,0o700)
     return {"unix_user":user,"storage_path":str(storage)}
+
+def deprovision_worker(worker_id: str, unix_user: str, storage_path: str) -> dict[str, Any]:
+    """Remove only resources whose fixed identity and ownership are proven."""
+    with _DEPROVISION_LOCK:
+        return _deprovision_worker_locked(worker_id,unix_user,storage_path)
+
+def _deprovision_worker_locked(worker_id: str, unix_user: str, storage_path: str) -> dict[str, Any]:
+    if not isinstance(worker_id,str) or not _WORKER_ID.fullmatch(worker_id):raise ValueError("worker id no válido")
+    expected_user="vibecoder-w-"+worker_id.replace("-","")[:12]
+    expected_storage=Path("/var/lib/vibecoder/workers")/worker_id
+    if unix_user!=expected_user or Path(storage_path)!=expected_storage:raise ValueError("identidad de retirada no correlacionada")
+    try:account=pwd.getpwnam(expected_user)
+    except KeyError:account=None
+    if account is None and not expected_storage.exists() and not expected_storage.is_symlink():
+        try:orphan_group=grp.getgrnam(expected_user)
+        except KeyError:orphan_group=None
+        if orphan_group is not None:
+            if orphan_group.gr_mem:raise RuntimeError("grupo residual contiene miembros y no es exclusivo")
+            deleted=subprocess.run(("/usr/sbin/groupdel","--",expected_user),stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,check=False,timeout=30)
+            if deleted.returncode:raise RuntimeError("no se pudo eliminar el grupo residual del worker")
+        return {"already_absent":orphan_group is None,"storage_removed":True,"user_removed":True,"group_removed":orphan_group is not None,"remote_credentials_revoked":False}
+    if account is None:raise RuntimeError("storage presente sin identidad Unix verificable")
+    if Path(account.pw_dir)!=expected_storage or account.pw_uid in {0,pwd.getpwnam("vibecoder").pw_uid}:
+        raise RuntimeError("identidad Unix incompatible con la retirada")
+    prefix=re.escape("vibecoder-worker-"+worker_id[:12]+"-")
+    units=subprocess.run(("/usr/bin/systemctl","list-units","--all","--plain","--no-legend","--no-pager",f"vibecoder-worker-{worker_id[:12]}-*"),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,check=False,timeout=30)
+    if units.returncode:raise RuntimeError("no se pudo verificar procesos del worker")
+    names=[]
+    for line in units.stdout.splitlines():
+        name=line.split(maxsplit=1)[0] if line.strip() else ""
+        if name and not re.fullmatch(prefix+r"[0-9a-f]{8}\.service",name):raise RuntimeError("unidad systemd inesperada")
+        if name:names.append(name)
+    for name in names:
+        stopped=subprocess.run(("/usr/bin/systemctl","stop",name),stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,check=False,timeout=30)
+        if stopped.returncode:raise RuntimeError("no se pudo detener unidad privada del worker")
+    if expected_storage.is_symlink():raise RuntimeError("storage del worker es un enlace simbólico")
+    if expected_storage.exists():
+        root=expected_storage.lstat()
+        if not stat.S_ISDIR(root.st_mode) or root.st_uid!=account.pw_uid:raise RuntimeError("propiedad del storage incompatible")
+        for current,dirs,files in os.walk(expected_storage,followlinks=False):
+            current_path=Path(current);info=current_path.lstat()
+            if stat.S_ISLNK(info.st_mode) or info.st_uid!=account.pw_uid:raise RuntimeError("recurso privado no verificable")
+            for name in dirs+files:
+                candidate=current_path/name;entry=candidate.lstat()
+                if stat.S_ISLNK(entry.st_mode) or entry.st_uid!=account.pw_uid:raise RuntimeError("recurso privado inseguro o compartido")
+        shutil.rmtree(expected_storage)
+    removed=subprocess.run(("/usr/sbin/userdel","--",expected_user),stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,check=False,timeout=30)
+    if removed.returncode:raise RuntimeError("no se pudo eliminar la identidad Unix del worker")
+    try:group=grp.getgrnam(expected_user)
+    except KeyError:group=None
+    if group is not None:
+        if group.gr_mem:raise RuntimeError("grupo del worker contiene miembros y no es exclusivo")
+        deleted=subprocess.run(("/usr/sbin/groupdel","--",expected_user),stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,check=False,timeout=30)
+        if deleted.returncode:raise RuntimeError("no se pudo eliminar el grupo exclusivo del worker")
+    return {"already_absent":False,"units_stopped":len(names),"storage_removed":True,"user_removed":True,"group_removed":group is not None,"remote_credentials_revoked":False}
 
 def prepare_workspace(path: Path, unix_user: str) -> None:
     account=pwd.getpwnam(unix_user);root=Path("/var/lib/vibecoder/workspaces")
@@ -178,6 +234,8 @@ def _handle(connection: socket.socket, launcher: SystemdWorkerLauncher, allowed_
             value = decode_runtime(raw)
             if value.get("operation")=="provision" and value.get("arguments")=={}:
                 result=provision_worker(value.get("worker_id"))
+            elif value.get("operation")=="deprovision" and set(value.get("arguments",{}))=={"unix_user","storage_path"}:
+                result=deprovision_worker(value.get("worker_id"),value["arguments"]["unix_user"],value["arguments"]["storage_path"])
             elif value.get("operation")=="snapshot_workers" and set(value.get("arguments",{}))=={"destination"}:
                 result=snapshot_workers(_maintenance_path(value["arguments"]["destination"],source=False))
             elif value.get("operation")=="restore_workers" and set(value.get("arguments",{}))=={"source"}:

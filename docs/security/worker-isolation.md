@@ -39,6 +39,15 @@ framing, recovery and absence of inherited environment/file descriptors, but
 is explicitly marked `security_boundary = False` and is accepted only for a
 `test_only` plugin. It does **not** prove Unix isolation.
 
+## M07.7 retirement boundary
+
+Retirement is a separate narrow privileged operation. It accepts only the
+canonical worker UUID, its derived Unix user and its exact managed root. It
+rejects traversal, symlinks, incompatible ownership, shared groups and
+uncorrelated units. Local CODEX_HOME and authentication are removed, but no
+remote credential is revoked or transferred. Any unverifiable resource leaves
+the worker DRAINING/BLOCKED with durable evidence.
+
 ## Pending Debian validation
 
 M06.9 must provision real per-worker users and private directories, authorize

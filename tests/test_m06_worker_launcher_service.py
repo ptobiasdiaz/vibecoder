@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 from vibecoder.runtime_protocol import encode_runtime
-from vibecoder.worker_launcher_service import _maintenance_path, receive_frame, validate_request
+from vibecoder.worker_launcher_service import _maintenance_path, deprovision_worker, receive_frame, validate_request
 
 
 class WorkerLauncherServiceTests(unittest.TestCase):
@@ -37,6 +37,11 @@ class WorkerLauncherServiceTests(unittest.TestCase):
                          Path("/var/lib/vibecoder/backups/.backup-test/secrets"),
                          Path("/var/lib/vibecoder/workers")):
             with self.assertRaises(ValueError): _maintenance_path(rejected, source=False)
+
+    def test_deprovision_rejects_unrelated_identity_and_paths_before_destructive_calls(self):
+        worker="12345678-1234-1234-1234-123456789abc"
+        for user,path in (("root",f"/var/lib/vibecoder/workers/{worker}"),("vibecoder-w-123456781234","/etc")):
+            with self.assertRaises(ValueError):deprovision_worker(worker,user,path)
 
 
 if __name__ == "__main__": unittest.main()

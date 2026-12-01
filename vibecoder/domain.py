@@ -51,6 +51,8 @@ class WorkerStatus(StrEnum):
     UNAVAILABLE = "UNAVAILABLE"
     DISABLED = "DISABLED"
     ERROR = "ERROR"
+    DRAINING = "DRAINING"
+    RETIRED = "RETIRED"
 
 
 class PluginCapability(StrEnum):
@@ -524,13 +526,15 @@ class RecoveryBarrier:
 
 
 WORKER_TRANSITIONS = {
-    WorkerStatus.INSTALLING: frozenset({WorkerStatus.AUTHENTICATION_REQUIRED, WorkerStatus.VERIFYING, WorkerStatus.ERROR}),
-    WorkerStatus.AUTHENTICATION_REQUIRED: frozenset({WorkerStatus.VERIFYING, WorkerStatus.DISABLED, WorkerStatus.ERROR}),
-    WorkerStatus.VERIFYING: frozenset({WorkerStatus.READY, WorkerStatus.UNAVAILABLE, WorkerStatus.ERROR}),
-    WorkerStatus.READY: frozenset({WorkerStatus.UNAVAILABLE, WorkerStatus.DISABLED, WorkerStatus.ERROR}),
-    WorkerStatus.UNAVAILABLE: frozenset({WorkerStatus.VERIFYING, WorkerStatus.DISABLED, WorkerStatus.ERROR}),
-    WorkerStatus.DISABLED: frozenset({WorkerStatus.VERIFYING}),
-    WorkerStatus.ERROR: frozenset({WorkerStatus.VERIFYING, WorkerStatus.DISABLED}),
+    WorkerStatus.INSTALLING: frozenset({WorkerStatus.AUTHENTICATION_REQUIRED, WorkerStatus.VERIFYING, WorkerStatus.ERROR, WorkerStatus.DRAINING}),
+    WorkerStatus.AUTHENTICATION_REQUIRED: frozenset({WorkerStatus.VERIFYING, WorkerStatus.DISABLED, WorkerStatus.ERROR, WorkerStatus.DRAINING}),
+    WorkerStatus.VERIFYING: frozenset({WorkerStatus.READY, WorkerStatus.UNAVAILABLE, WorkerStatus.ERROR, WorkerStatus.DRAINING}),
+    WorkerStatus.READY: frozenset({WorkerStatus.UNAVAILABLE, WorkerStatus.DISABLED, WorkerStatus.ERROR, WorkerStatus.DRAINING}),
+    WorkerStatus.UNAVAILABLE: frozenset({WorkerStatus.VERIFYING, WorkerStatus.DISABLED, WorkerStatus.ERROR, WorkerStatus.DRAINING}),
+    WorkerStatus.DISABLED: frozenset({WorkerStatus.VERIFYING, WorkerStatus.DRAINING}),
+    WorkerStatus.ERROR: frozenset({WorkerStatus.VERIFYING, WorkerStatus.DISABLED, WorkerStatus.DRAINING}),
+    WorkerStatus.DRAINING: frozenset({WorkerStatus.RETIRED}),
+    WorkerStatus.RETIRED: frozenset(),
 }
 
 

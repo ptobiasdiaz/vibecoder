@@ -115,6 +115,10 @@ class CLITests(unittest.TestCase):
         self.assertEqual(code, 0); self.assertIn("READY", out)
         code, out, _ = self.invoke(["worker", "list", "--json"], {"workers": [worker]})
         self.assertEqual(json.loads(out)["workers"][0]["name"], "fake-1")
+        retired={**worker,"status":"RETIRED","retirement_state":"COMPLETED","retirement_phase":"COMPLETED","retirement_blockers":[]}
+        with patch("vibecoder.cli.ControlClient.request",return_value=retired) as request:
+            self.assertEqual(main(["worker","remove","fake-1"]),0)
+            request.assert_called_once_with("worker.remove",{"worker":"fake-1"})
 
     def test_retry_and_attempt_commands_use_daemon_api(self):
         with patch("vibecoder.cli.ControlClient.request", return_value={"changed":True,"state":"PENDING"}) as request:

@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 from .errors import ConflictError, NotFoundError, ValidationError
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 PRODUCT_LINE = "vibecoder-0.0.2"
-SCHEMA_FILE = Path(__file__).with_name("migrations") / "0007_schema.sql"
+SCHEMA_FILE = Path(__file__).with_name("migrations") / "0008_schema.sql"
 
 class DatabaseKind(StrEnum):
     NEW = "NEW"

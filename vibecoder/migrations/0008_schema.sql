@@ -1,7 +1,7 @@
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=7), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
-INSERT INTO schema_metadata VALUES (1, 7, 'vibecoder-0.0.2');
+CREATE TABLE schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL CHECK(schema_version=8), product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'));
+INSERT INTO schema_metadata VALUES (1, 8, 'vibecoder-0.0.2');
 CREATE TABLE installation (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE github_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), github_user_id INTEGER NOT NULL CHECK(github_user_id>0), login TEXT NOT NULL, credential_ref TEXT NOT NULL REFERENCES secret_metadata(id), status TEXT NOT NULL CHECK(status IN ('ONLINE','OFFLINE','AUTH_FAILED')), configured_at TEXT NOT NULL, checked_at TEXT NOT NULL, diagnosis_json TEXT NOT NULL DEFAULT '{}', consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures>=0), next_check_at TEXT);
 CREATE TABLE secret_metadata (id TEXT PRIMARY KEY, kind TEXT NOT NULL, storage_ref TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -17,7 +17,7 @@ CREATE TABLE workspaces (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCE
 
 CREATE TABLE plugins (id TEXT NOT NULL, version TEXT NOT NULL, provider TEXT NOT NULL, descriptor_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(id, version));
 CREATE TABLE plugin_installations (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, plugin_version TEXT NOT NULL, status TEXT NOT NULL, installation_path TEXT, digest TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, FOREIGN KEY(plugin_id,plugin_version) REFERENCES plugins(id,version));
-CREATE TABLE workers (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, plugin_id TEXT NOT NULL, plugin_version TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('INSTALLING','AUTHENTICATION_REQUIRED','VERIFYING','READY','UNAVAILABLE','DISABLED','ERROR')), config_json TEXT NOT NULL DEFAULT '{}', storage_path TEXT NOT NULL UNIQUE, concurrency_limit INTEGER NOT NULL CHECK(concurrency_limit>0), active_executions INTEGER NOT NULL DEFAULT 0 CHECK(active_executions>=0 AND active_executions<=concurrency_limit), last_checked_at TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, FOREIGN KEY(plugin_id,plugin_version) REFERENCES plugins(id,version));
+CREATE TABLE workers (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, plugin_id TEXT NOT NULL, plugin_version TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('INSTALLING','AUTHENTICATION_REQUIRED','VERIFYING','READY','UNAVAILABLE','DISABLED','ERROR','DRAINING','RETIRED')), config_json TEXT NOT NULL DEFAULT '{}', storage_path TEXT NOT NULL UNIQUE, concurrency_limit INTEGER NOT NULL CHECK(concurrency_limit>0), active_executions INTEGER NOT NULL DEFAULT 0 CHECK(active_executions>=0 AND active_executions<=concurrency_limit), last_checked_at TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, FOREIGN KEY(plugin_id,plugin_version) REFERENCES plugins(id,version));
 CREATE TABLE worker_approval_policies (worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE, policy TEXT NOT NULL CHECK(policy IN ('autonomous','manual')), updated_at TEXT NOT NULL);
 CREATE TABLE worker_capabilities (worker_id TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE, capability TEXT NOT NULL, verified_at TEXT NOT NULL, PRIMARY KEY(worker_id, capability));
 CREATE TABLE worker_secret_references (worker_id TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE, secret_id TEXT NOT NULL REFERENCES secret_metadata(id), purpose TEXT NOT NULL, PRIMARY KEY(worker_id, secret_id, purpose));
@@ -25,6 +25,31 @@ CREATE TABLE worker_probes (id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFEREN
 CREATE TABLE worker_runtime_identities (worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE, unix_user TEXT NOT NULL UNIQUE, isolation_kind TEXT NOT NULL, verified_at TEXT NOT NULL);
 CREATE TABLE worker_registration_operations (id TEXT PRIMARY KEY, worker_id TEXT REFERENCES workers(id), operation_key TEXT NOT NULL UNIQUE, phase TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCEEDED','FAILED')), error_category TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE worker_authentication_operations (id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES workers(id), status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCEEDED','FAILED','CANCELLED','INTERRUPTED')), public_json TEXT NOT NULL DEFAULT '{}', error_category TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE worker_retirements (
+    id TEXT PRIMARY KEY,
+    worker_id TEXT NOT NULL UNIQUE REFERENCES workers(id),
+    requested_by TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('WAITING','CLEANING','BLOCKED','COMPLETED')),
+    phase TEXT NOT NULL CHECK(phase IN ('REQUESTED','WAITING_FOR_OPERATIONS','INVALIDATING_NATIVE_RESOURCES','REMOVING_PRIVATE_RESOURCES','FINALIZING','COMPLETED')),
+    blockers_json TEXT NOT NULL DEFAULT '[]',
+    last_error_category TEXT,
+    requested_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    CHECK((state='COMPLETED')=(completed_at IS NOT NULL))
+);
+CREATE INDEX worker_retirements_pending ON worker_retirements(state,updated_at);
+CREATE TABLE worker_retirement_steps (
+    id TEXT PRIMARY KEY,
+    retirement_id TEXT NOT NULL REFERENCES worker_retirements(id),
+    phase TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('INTENDED','RUNNING','SUCCEEDED','FAILED','UNKNOWN')),
+    evidence_json TEXT NOT NULL DEFAULT '{}',
+    error_category TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(retirement_id,phase)
+);
 
 CREATE TABLE agents (
     id TEXT PRIMARY KEY,

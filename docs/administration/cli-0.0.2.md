@@ -47,5 +47,18 @@ de solo lectura. La activación, aprobación y cancelación solo proceden de los
 eventos GitHub autorizados `vibecoder:active`, `vibecoder:approve` y
 `vibecoder:cancel`; la CLI no ofrece una vía alternativa.
 
+M07.7 añade:
+
+```text
+vibecoder worker remove WORKER_ID
+```
+
+La operación registra DRAINING inmediatamente. Si el worker está libre devuelve
+RETIRED después de limpiar sus recursos privados; si tiene ejecuciones, leases,
+aprobaciones o UNKNOWN muestra WAITING/BLOCKED, fase e impedimentos, y continúa
+automáticamente. `worker list --long` y `worker status` presentan este estado
+sin secretos. No existen `--force` ni cancelación de retirada. Nombre y UUID de
+un worker RETIRED quedan reservados como identidad histórica.
+
 El historial es privado incluso después de la redacción. Requiere acceso al
 socket administrativo y nunca accede a GitHub, `CODEX_HOME` ni consume cuota.

@@ -93,6 +93,10 @@ class NaturalConversationTests(unittest.TestCase):
 
     def test_natural_plan_is_proposed_but_natural_consent_does_not_approve(self):
         request=self.ingest();self.workers.push({"version":1,"intent":"PLAN","plan":self.plan()});self.service.interpret_message(request);plan=self.repo.query_one("SELECT * FROM plan_revisions");self.assertIsNotNone(plan);self.assertEqual(self.repo.query_one("SELECT count(*) n FROM tasks")["n"],0)
+        prompt=self.workers.calls[-1]["instructions"]
+        self.assertIn("architecture_decisions, agent_operations y tasks",prompt)
+        self.assertIn("operation, identifier, name, role, responsibilities, exclusions y justification",prompt)
+        self.assertIn("No uses title, summary, proposed_agents",prompt)
         self.api.comments_data.append({"id":203,"user":{"id":7},"body":"Adelante","created_at":NOW});self.service.poll("project");second=self.repo.query_one("SELECT id FROM conversation_requests WHERE id<>?",(request,))["id"];self.workers.push({"version":1,"intent":"ANSWER","response":"Use the explicit approval mechanism."});self.service.interpret_message(second);self.assertEqual(self.repo.query_one("SELECT count(*) n FROM approvals")["n"],0)
 
     def test_plan_question_preserves_digest_and_revision_supersedes_old_approval(self):
@@ -130,6 +134,9 @@ class NaturalConversationTests(unittest.TestCase):
         with self.assertRaises(ValidationError):self.service.interpret_message(request)
         row=self.repo.query_one("SELECT state,error_category FROM conversation_requests WHERE id=?",(request,))
         self.assertEqual((row["state"],row["error_category"]),("FAILED","DERIVED_OPERATION_INVALID"));self.assertEqual(self.repo.query_one("SELECT count(*) n FROM plan_revisions")["n"],0)
+        self.repo.execute("UPDATE scheduled_jobs SET state='FAILED' WHERE source_id=?",(request,))
+        self.assertEqual(self.service.reconcile_incomplete_conversations(),{"changed":1,"requeued":1})
+        self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"PENDING")
 
     def test_scheduler_dispatches_conversation_and_publication_jobs(self):
         request=self.ingest();self.workers.push({"version":1,"intent":"CLARIFY","response":"Which backend?"});scheduler=PersistentScheduler(self.repo,self.service)

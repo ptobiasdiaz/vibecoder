@@ -28,7 +28,22 @@ class PersistentScheduler:
                 (str(uuid.uuid4()),row["id"],"POLL_PROJECT","project",row["id"],now,key,now,now))
 
     def recover(self) -> int:
-        now=utc_now(); rows=self.repository.query_all("SELECT j.id,j.kind,j.source_id FROM scheduled_jobs j JOIN job_leases l ON l.job_id=j.id WHERE j.state='RUNNING' AND l.expires_at<?",(now,))
+        now=utc_now(); recovered=self._recover_expired_jobs(now)
+        # A task which stopped while preparing/merging its local workspace has
+        # not started the provider and cannot have produced a remote effect.
+        # Classify that state explicitly instead of manufacturing UNKNOWN.
+        for attempt in self.repository.query_all("SELECT a.id,a.operation_id,tr.id run_id FROM workflow_attempts a JOIN task_runs tr ON tr.task_id=a.operation_id WHERE a.operation_kind='TASK' AND a.status='RUNNING' AND a.provider_execution_id IS NULL AND tr.status='PREPARING'"):
+            self.repository.execute("UPDATE workflow_attempts SET status='FAILED',failure_class='FUNCTIONAL',error_category='WORKSPACE_PREPARATION_INTERRUPTED',updated_at=? WHERE id=?",(now,attempt["id"]))
+            self.repository.execute("UPDATE task_runs SET status='FAILED',updated_at=? WHERE id=?",(now,attempt["run_id"]))
+            self.repository.execute("UPDATE tasks SET status='BLOCKED',updated_at=? WHERE id=?",(now,attempt["operation_id"]))
+        for attempt in self.repository.query_all("SELECT a.id,a.provider_execution_id FROM workflow_attempts a LEFT JOIN provider_executions e ON e.id=a.provider_execution_id WHERE a.status='RUNNING' AND (a.provider_execution_id IS NULL OR e.outcome='UNKNOWN')"):
+            self.repository.execute("UPDATE workflow_attempts SET status='UNKNOWN',failure_class='AMBIGUOUS',error_category='DAEMON_RESTART',updated_at=? WHERE id=?",(now,attempt["id"]))
+            self._barrier(f"intento interrumpido requiere reconciliación: {attempt['id']}")
+        return recovered
+
+    def _recover_expired_jobs(self, now: str | None = None) -> int:
+        """Recover leases that expire after startup without guessing effects."""
+        now=now or utc_now(); rows=self.repository.query_all("SELECT j.id,j.kind,j.source_id FROM scheduled_jobs j JOIN job_leases l ON l.job_id=j.id WHERE j.state='RUNNING' AND l.expires_at<?",(now,))
         for row in rows:
             # A crashed local poll can safely be repeated; provider and publication
             # jobs rely on their own idempotency records. Task execution cannot.
@@ -44,19 +59,10 @@ class PersistentScheduler:
             if state=="UNKNOWN":
                 if row["kind"] in {"INTERPRET_MESSAGE","RESPOND_DELEGATION"}:self.repository.execute("UPDATE conversation_requests SET state='UNKNOWN',error_category='DAEMON_RESTART',updated_at=? WHERE id=?",(now,row["source_id"]))
                 self._barrier(f"job interrumpido con efecto incierto: {row['id']}")
-        # A task which stopped while preparing/merging its local workspace has
-        # not started the provider and cannot have produced a remote effect.
-        # Classify that state explicitly instead of manufacturing UNKNOWN.
-        for attempt in self.repository.query_all("SELECT a.id,a.operation_id,tr.id run_id FROM workflow_attempts a JOIN task_runs tr ON tr.task_id=a.operation_id WHERE a.operation_kind='TASK' AND a.status='RUNNING' AND a.provider_execution_id IS NULL AND tr.status='PREPARING'"):
-            self.repository.execute("UPDATE workflow_attempts SET status='FAILED',failure_class='FUNCTIONAL',error_category='WORKSPACE_PREPARATION_INTERRUPTED',updated_at=? WHERE id=?",(now,attempt["id"]))
-            self.repository.execute("UPDATE task_runs SET status='FAILED',updated_at=? WHERE id=?",(now,attempt["run_id"]))
-            self.repository.execute("UPDATE tasks SET status='BLOCKED',updated_at=? WHERE id=?",(now,attempt["operation_id"]))
-        for attempt in self.repository.query_all("SELECT a.id,a.provider_execution_id FROM workflow_attempts a LEFT JOIN provider_executions e ON e.id=a.provider_execution_id WHERE a.status='RUNNING' AND (a.provider_execution_id IS NULL OR e.outcome='UNKNOWN')"):
-            self.repository.execute("UPDATE workflow_attempts SET status='UNKNOWN',failure_class='AMBIGUOUS',error_category='DAEMON_RESTART',updated_at=? WHERE id=?",(now,attempt["id"]))
-            self._barrier(f"intento interrumpido requiere reconciliación: {attempt['id']}")
         return len(rows)
 
     def cycle(self) -> dict[str, Any] | None:
+        self._recover_expired_jobs()
         workers=getattr(self.workflows,"workers",None)
         if workers is not None and hasattr(workers,"progress_retirements"):
             workers.progress_retirements()

@@ -255,6 +255,16 @@ class M06WorkflowTests(unittest.TestCase):
         self.assertEqual(self.repo.query_one("SELECT status FROM tasks WHERE id=?",(task["id"],))["status"],"BLOCKED")
         self.assertEqual(self.repo.query_one("SELECT state FROM scheduled_jobs WHERE id=?",(job["id"],))["state"],"FAILED")
         self.assertEqual(self.repo.query_one("SELECT count(*) n FROM recovery_barriers")["n"],0)
+
+    def test_scheduler_cycle_recovers_poll_lease_that_expires_after_startup(self):
+        now="2000-01-01T00:00:00+00:00"
+        self.repo.execute("INSERT INTO scheduled_jobs VALUES('expired-poll','project','POLL_PROJECT','project','project','RUNNING',0,?,1,'expired-poll',?,?)",(now,now,now))
+        self.repo.execute("INSERT INTO job_leases VALUES('expired-poll','old-runner','token',?,?,?)",(now,now,now))
+        scheduler=PersistentScheduler(self.repo,self.service)
+        scheduler.cycle()
+        row=self.repo.query_one("SELECT state,attempts FROM scheduled_jobs WHERE id='expired-poll'")
+        self.assertEqual(row,{"state":"COMPLETED","attempts":2})
+        self.assertIsNone(self.repo.query_one("SELECT 1 FROM job_leases WHERE job_id='expired-poll'"))
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])

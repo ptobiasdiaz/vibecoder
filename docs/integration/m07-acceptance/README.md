@@ -64,6 +64,17 @@ la sesión recibía `workspace_id` nulo. La corrección liga el workspace
 `PROJECT` a las sesiones conversacionales y evita reanudar handles asociados a
 otro workspace; su regresión eleva la suite a 265 pruebas.
 
+Tras instalar `acceptance7`, `IH-05` reveló dos defectos independientes. Un
+polling interrumpido conservó un lease válido al reiniciar y quedó huérfano al
+expirar después (`M079-D09`); un reinicio posterior lo recuperó sin duplicar la
+ingesta. La sesión conversacional ya quedó ligada al workspace verificado y
+main inspeccionó rutas reales del commit `e2265a6`. Sin embargo, la respuesta
+usó un esquema de plan aproximado porque el prompt no enumeraba el contrato
+completo (`M079-D10`); la transacción rechazó el resultado sin crear plan,
+agentes ni tareas. Ambas correcciones tienen regresiones y la suite contiene
+266 pruebas. El mismo comentario autorizado se recuperará después de instalar
+el siguiente paquete, sin intervención humana adicional.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,

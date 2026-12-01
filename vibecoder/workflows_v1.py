@@ -710,6 +710,12 @@ class WorkflowService:
                 "no apruebes ni canceles trabajo. Devuelve solo JSON versión 1. Intenciones: "
                 "ANSWER(response), CLARIFY(response), DELEGATE(agent,question,reason), PLAN(plan v2), "
                 "REVISE_PLAN(target_revision,reason,plan v2). Expresiones naturales de conformidad o cancelación no autorizan operaciones. "
+                "Si la intención es PLAN o REVISE_PLAN, plan debe tener exactamente las claves version, objective, description, "
+                "architecture_decisions, agent_operations y tasks. Cada tarea debe tener exactamente id, title, description, agent, "
+                "dependencies y acceptance. agent_operations usa create/update/archive/reactivate; una creación requiere exactamente "
+                "operation, identifier, name, role, responsibilities, exclusions y justification. No uses title, summary, proposed_agents, "
+                "depends_on ni notes como claves del plan. Los agentes nuevos se declaran con operaciones create y las tareas pueden "
+                "asignarse a ese estado proyectado. "
                 "Responde en el idioma del usuario.\nCATALOG\n"+canonical_json(catalog)+"\nOPERATIONAL_STATE\n"+
                 canonical_json(operational)+"\nAUTHORIZED_MESSAGE\n"+str(request["body"]))
         now=utc_now();self.repository.execute("UPDATE conversation_requests SET state='RUNNING',attempt_count=attempt_count+1,updated_at=? WHERE id=?",(now,request_id))
@@ -863,7 +869,7 @@ class WorkflowService:
                 f"conversation-recovery:{row['id']}:{row['attempt_count']}:{uuid.uuid4()}",30)
             changed+=1;requeued+=1
         retryable=self.repository.query_all("""SELECT q.id,q.project_id,q.kind,q.attempt_count FROM conversation_requests q
-            WHERE ((q.state='FAILED' AND q.error_category='INVALID_STRUCTURED_RESULT') OR q.state='UNKNOWN')
+            WHERE ((q.state='FAILED' AND q.error_category IN ('INVALID_STRUCTURED_RESULT','DERIVED_OPERATION_INVALID')) OR q.state='UNKNOWN')
             AND NOT EXISTS(SELECT 1 FROM conversation_requests newer WHERE newer.issue_id=q.issue_id
                 AND newer.kind='INTERPRET' AND newer.created_at>q.created_at)
             AND NOT EXISTS(SELECT 1 FROM scheduled_jobs j WHERE j.source_id=q.id AND j.state IN ('PENDING','RUNNING'))

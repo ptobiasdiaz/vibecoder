@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 import json
+import os
+import pwd
+import struct
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from vibecoder.agent_service import AgentService
 from vibecoder.history import HistoryRedactor, HistoryService, REDACTED
 from vibecoder.maintenance_v1 import MaintenanceService
+from vibecoder.plugin_registry import PluginRegistry
+from vibecoder.control_protocol import PROTOCOL_VERSION
+from vibecoder.runtime_approval_server import RuntimeApprovalHandler, RuntimeApprovalServer
 from vibecoder.sqlite import SQLiteRepository
 from tests.test_m07_agents import seed_project
 
@@ -16,7 +23,7 @@ from tests.test_m07_agents import seed_project
 class AgentHistoryTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.path=Path(self.tmp.name)/"state.db"
-        self.repo=SQLiteRepository(self.path); self.project=seed_project(self.repo)
+        self.repo=SQLiteRepository(self.path); PluginRegistry(self.repo); self.project=seed_project(self.repo)
         self.agent=AgentService(self.repo).get_by_identifier(self.project,"main"); self.history=HistoryService(self.repo)
 
     def tearDown(self):
@@ -41,6 +48,39 @@ class AgentHistoryTests(unittest.TestCase):
         self.assertEqual([x["turn_sequence"] for x in events],list(range(1,len(events)+1)))
         self.assertEqual(duplicate["payload"],{"text":"igual"})
         self.assertEqual(sum(x["event_type"]=="RESPONSE" for x in events),2)
+
+    def test_daemon_runtime_socket_accepts_incremental_history(self):
+        worker="runtime-worker"; session="runtime-session"; execution="runtime-execution"
+        now="2026-12-01T00:00:00+00:00"; username=pwd.getpwuid(os.getuid()).pw_name
+        self.repo.execute("INSERT INTO workers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (worker,"runtime","fake","1.0.0","READY","{}",str(self.path.parent/worker),1,0,now,None,now,now))
+        self.repo.execute("INSERT INTO worker_runtime_identities VALUES(?,?,?,?)",
+            (worker,username,"TEST",now))
+        self.repo.execute("INSERT INTO provider_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (session,self.project,self.agent.id,worker,None,"CONVERSATION","context",None,"ACTIVE","{}",now,now))
+        conversation=self.history.conversation(self.agent.id,"issue:socket",operation_type="CONVERSATION",issue_number=9)
+        turn=self.history.begin_turn(conversation["id"],worker_id=worker,provider="fake",prompt="hello",execution_id=execution)
+        self.repo.execute("INSERT INTO provider_executions VALUES(?,?,?,?,'RUNNING',NULL,NULL,NULL,'{}','{}',?,?)",
+            (execution,session,worker,"socket-history",now,now))
+        class Connection:
+            def __enter__(self):return self
+            def __exit__(self,*_args):return None
+            def getsockopt(self,*_args):return struct.pack("3i",os.getpid(),os.getuid(),os.getgid())
+            def sendall(self,value):self.sent=value
+        connection=Connection();server=type("Server",(),{"database_path":self.path})()
+        payload={"version":PROTOCOL_VERSION,"request_id":"request-1","operation":"history.append",
+                "arguments":{"turn_id":turn["id"],"event":{"type":"UNKNOWN_EVENT","payload":{},
+                    "provider_event_type":"thread/status/changed"},"deduplication_key":"provider:1"}}
+        captured={}
+        with mock.patch("vibecoder.runtime_approval_server.receive_frame",return_value=payload), \
+             mock.patch("vibecoder.runtime_approval_server.send_frame",side_effect=lambda _c,value:captured.update(value)):
+            RuntimeApprovalHandler(connection,None,server)
+        self.assertTrue(captured["ok"]);result=captured["result"]
+        self.assertEqual(result["provider_event_type"],"thread/status/changed")
+        persisted=self.history.history(self.agent.id)["turns"][0]["events"]
+        self.assertTrue(any(event["provider_event_type"]=="thread/status/changed" for event in persisted))
+        from vibecoder import daemon
+        self.assertIs(daemon.RuntimeApprovalServer,RuntimeApprovalServer)
 
     def test_redaction_happens_before_persistence_and_export(self):
         secret="github_pat_"+("a"*32)

@@ -2,18 +2,30 @@
 
 ## Punto de continuación
 
-Campaña `RUNNING`. La VM fue identificada como Debian forky/sid, kernel
-`7.3.3+deb14-amd64`. Antes de modificarla ejecutaba el paquete `vibecoder
-0.0.1`, daemon systemd activo, esquema histórico, un worker READY y otro en
-`AUTHENTICATION_REQUIRED`. La conectividad GitHub estaba `AUTH_FAILED`; no se
-ha reutilizado ni expuesto el secreto antiguo.
+Campaña `RUNNING`. La instalación limpia de `0.0.2~acceptance1` funciona bajo
+systemd con esquema v9. El proyecto `ptobiasdiaz/vibecoded_breakout` quedó
+registrado como `cce80ce9-372c-5c64-b5e6-ca8cd3b1f5ce`, main como
+`7299acc5-a148-4770-a670-75a3a50636bb`, GitHub está ONLINE con la identidad
+numérica autorizada y los workers `m079-a` y `m079-b` están READY con hogares
+privados independientes. El catálogo live contiene las 14 labels oficiales.
 
 Las regresiones de `M079-D01/D02` pasan dentro de una suite de 260 pruebas. Se
 construyó `0.0.2~acceptance1` en `/tmp` con SHA-256
 `3988af37e85ebb38dc9f35cd5368d2aceb819f9b7a22d27a09e903c4a0d3f3d2`.
 El artefacto contiene esquema v9 y todos los módulos productivos M07; sus
-entrypoints importan desde el árbol extraído. Siguiente acción segura: respaldar
-la instalación histórica antes de cualquier limpieza.
+entrypoints importan desde el árbol extraído. La instalación histórica se
+respaldó y verificó antes del purge.
+
+La Issue de campaña es
+[`#5`](https://github.com/ptobiasdiaz/vibecoded_breakout/issues/5). Su primera
+activación fue autorizada y persistida, pero el turno inicial terminó en
+`UNKNOWN` antes de obtener referencia del proveedor. La barrera permanece
+activa. `M079-D03` identificó la causa: el daemon instanciaba el servidor legacy
+de callbacks, que rechazaba `history.append`; el servidor M07 correcto ya
+existía pero no estaba conectado al entrypoint. La corrección y una regresión
+del protocolo elevan la suite a 261 pruebas. Siguiente acción segura: instalar
+`acceptance2`, reiniciar, reconciliar la operación sin reintento ciego y luego
+reanudar AC-06 con un evento humano nuevo si procede.
 
 ## Estimación de inferencia
 
@@ -26,8 +38,9 @@ turnos. La estimación se revisará si aparecen retries del proveedor.
 
 | Escenario | Estado | Evidencia prevista |
 | --- | --- | --- |
-| AC-01–AC-05 | RUNNING | LIVE / INSPECTION |
-| AC-06–AC-16 | PENDING | LIVE |
+| AC-01–AC-05 | PASS | LIVE / INSPECTION |
+| AC-06 | FAIL (M079-D03 corregido, repetición pendiente) | LIVE |
+| AC-07–AC-16 | PENDING | LIVE |
 | AC-17–AC-19 | PENDING | LIVE / LIVE_WITH_FAULT_INJECTION |
 | AC-20–AC-25 | PENDING | LIVE |
 | AC-26 | PENDING | LIVE / INSPECTION |
@@ -51,7 +64,15 @@ turnos. La estimación se revisará si aparecen retries del proveedor.
 
 ## Intervenciones humanas
 
-Ninguna solicitada todavía.
+- `IH-01C` e `IH-01D`: autenticación independiente de `m079-a` y `m079-b`.
+- `IH-02`: introducción segura del PAT existente mediante la CLI en la VM; el
+  secreto no pasó por la conversación ni por este registro.
+- `IH-03`: creación y activación de la Issue #5.
+
+Las tentativas iniciales de device code que no llegaron a autorizarse se
+cancelaron y no se contabilizan como autenticaciones satisfactorias. Un turno
+diagnóstico mínimo, aislado del workflow y sin herramientas, confirmó que
+Codex 0.167 responde correctamente; se contabilizará en las métricas finales.
 
 ## Evidencia sensible
 

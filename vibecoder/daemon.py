@@ -33,7 +33,8 @@ from .workers import WorkerService, PrivilegedUnixIdentityProvisioner
 from .codex_installation import CodexInstallationManager
 from .sqlite import SQLiteRepository
 from .approvals import RuntimeApprovalService
-from .runtime_approval_protocol import DEFAULT_RUNTIME_APPROVAL_SOCKET, RuntimeApprovalServer
+from .runtime_approval_protocol import DEFAULT_RUNTIME_APPROVAL_SOCKET
+from .runtime_approval_server import RuntimeApprovalServer
 from .workflows_v1 import WorkflowService
 from .scheduler_v1 import PersistentScheduler
 from .maintenance_v1 import MaintenanceService

@@ -2,10 +2,19 @@ from __future__ import annotations
 import subprocess
 import unittest
 from pathlib import Path
+from tools.build_deb import ACTIVE_MODULES
 
 ROOT=Path(__file__).resolve().parents[1]
 
 class DebianPackageTests(unittest.TestCase):
+    def test_builder_packages_every_product_module(self):
+        product={path.stem for path in (ROOT/"vibecoder").glob("*.py")
+                 if path.name != "fake_plugin_runtime.py"}
+        self.assertEqual(set(ACTIVE_MODULES),product)
+        for required in ("agent_service","conversation","github_labels",
+                         "history","hybrid_sessions","multi_agent_plans",
+                         "task_naming"):
+            self.assertIn(required,ACTIVE_MODULES)
     def test_maintainer_scripts_and_units(self):
         for name in ("postinst","prerm","postrm"):
             subprocess.run(("/bin/sh","-n",str(ROOT/"debian"/name)),check=True)

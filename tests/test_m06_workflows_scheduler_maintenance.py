@@ -19,7 +19,7 @@ class Identity:
     def credential_for_internal_use(self): return "secret-test-token", {"github_user_id":7,"login":"owner"}
 
 class API:
-    def __init__(self): self.posted=[];self.pull_requests=[];self.current_sha=None;self.branches={};self.labels={"vibecoder:active"};self.events_data=[{"id":1,"event":"labeled","label":{"name":"vibecoder:active"},"actor":{"id":7},"created_at":"2026-01-01T00:00:00+00:00"}]
+    def __init__(self): self.posted=[];self.pull_requests=[];self.updated_pull_requests=[];self.current_sha=None;self.branches={};self.labels={"vibecoder:active"};self.events_data=[{"id":1,"event":"labeled","label":{"name":"vibecoder:active"},"actor":{"id":7},"created_at":"2026-01-01T00:00:00+00:00"}]
     def issues(self, token, repository):
         return [{"id":101,"number":1,"user":{"id":7},"body":"Build it","labels":[{"name":x} for x in sorted(self.labels)],"created_at":"2026-01-01T00:00:00+00:00"},
                 {"id":102,"number":2,"user":{"id":99},"body":"SECRET UNTRUSTED","created_at":"2026-01-01T00:00:00+00:00"}]
@@ -31,6 +31,7 @@ class API:
     def post_comment(self, token, repository, issue_number, body): self.posted.append(body); return {"id":501}
     def create_pull_request(self,*a,**kw):
         value={"id":900,"number":3,**kw};self.pull_requests.append(value);return value
+    def update_pull_request(self,*a,**kw): self.updated_pull_requests.append({"number":a[-1],**kw});return {"id":900,"number":a[-1],**kw}
     def find_pull_request(self,*a,**kw): return None
     def pull_request(self,*a,**kw): return {"merged":False}
     def reviews(self,*a,**kw): return []
@@ -215,6 +216,10 @@ class M06WorkflowTests(unittest.TestCase):
         correction=self.service.apply_correction("review")
         self.assertNotEqual(correction["new_sha"],run["result_sha"])
         self.assertEqual(self.repo.query_one("SELECT head_sha FROM pull_requests WHERE id=?",(pr["id"],))["head_sha"],correction["new_sha"])
+        self.assertEqual(len(self.api.updated_pull_requests),1)
+        updated_body=self.api.updated_pull_requests[0]["body"]
+        self.assertIn('"publication_attempt_id":"execution-correction-review"',updated_body)
+        self.assertIn('"task_ref":"issue1-t1"',updated_body)
         identity=self.repo.query_one("SELECT visible_number,visible_ref,canonical_branch,canonical_pr_title FROM tasks WHERE id=?",(task["id"],));self.assertEqual((identity["visible_number"],identity["visible_ref"],identity["canonical_branch"]),(1,"issue1-t1","vibecoder/issue1-p1-t1"));self.assertEqual(self.repo.query_one("SELECT last_number FROM issue_task_counters")["last_number"],1)
 
     def test_dependent_task_starts_from_verified_predecessor_result(self):

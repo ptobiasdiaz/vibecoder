@@ -116,6 +116,11 @@ class TaskNamingTests(unittest.TestCase):
             self.db.execute("INSERT INTO plan_cycles VALUES(?,?,1,'MATERIALIZED',NULL,?,?)",(cycle,issue,NOW,NOW));self.db.execute("INSERT INTO plan_revisions VALUES(?,?,1,'APPROVED',?,'{}',2,'digest','{}',?)",(plan,issue,"hash-"+plan,NOW));self.db.execute("INSERT INTO plan_revision_cycles VALUES(?,?,1,'ELIGIBLE')",(plan,cycle));self.db.execute("INSERT INTO issue_task_counters VALUES(?,1,?)",(issue,NOW))
             number=26 if issue=="issue2" else 25;self.db.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",("task-"+plan,plan,issue,"local",1,f"issue{number}-t1","Work",f"vibecoder/issue{number}-p1-t1",f"issue{number}-t1: Work",agent.id,agent.current_revision,"Work","[]","PENDING",NOW,NOW))
         self.assertEqual([x["last_number"] for x in self.db.query_all("SELECT last_number FROM issue_task_counters ORDER BY issue_id")],[1,1,1]);self.assertEqual(self.db.query_one("SELECT count(*) n FROM tasks WHERE visible_number=1")["n"],3)
+        with self.assertRaisesRegex(ConflictError,"ambigu"):
+            self.workflow.retry_task("issue25-t1","admin")
+        original=self.db.query_one("SELECT id FROM tasks WHERE issue_id='issue'")
+        self.db.execute("UPDATE tasks SET status='FAILED' WHERE id=?",(original["id"],))
+        self.assertEqual(self.workflow.retry_task(original["id"],"admin")["task_id"],original["id"])
 
     def test_scenario_l_backup_restore_preserves_counter_and_requires_reconciliation(self):
         _,cycle=self.materialize([self.task("a")]);self.db.execute("UPDATE plan_cycles SET state='COMPLETED' WHERE id=?",(cycle,));self.db.execute("INSERT INTO operational_pauses VALUES('pause','GLOBAL',NULL,'ALL','backup','test',?,NULL)",(NOW,))

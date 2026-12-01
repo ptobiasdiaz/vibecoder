@@ -10,9 +10,10 @@ import tempfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-OUTPUT=ROOT/"builds"/"vibecoder_0.0.1_amd64.deb"
-CONTROL="""Package: vibecoder
-Version: 0.0.1
+PACKAGE_VERSION=os.environ.get("VIBECODER_PACKAGE_VERSION", "0.0.1")
+OUTPUT=Path(os.environ.get("VIBECODER_PACKAGE_OUTPUT", str(ROOT/"builds"/f"vibecoder_{PACKAGE_VERSION}_amd64.deb")))
+CONTROL=f"""Package: vibecoder
+Version: {PACKAGE_VERSION}
 Section: admin
 Priority: optional
 Architecture: amd64
@@ -28,12 +29,14 @@ WRAPPERS={
  "vibecoderd":"vibecoder.daemon",
  "vibecoder-worker-launcherd":"vibecoder.worker_launcher_service",
 }
-ACTIVE_MODULES=("__init__","approvals","cli","codex_app_server","codex_installation",
- "codex_plugin_runtime","control_protocol","control_service","daemon","domain","errors",
- "github_identity","git_local","maintenance_v1","operational","plugin_registry","projects",
- "resolution","runtime_approval_protocol","runtime_approval_server","runtime_protocol",
- "scheduler_v1","secret_store","selection","sqlite","worker_launcher_service",
- "worker_runtime","workers","workflows_v1")
+# The Debian artifact is an installation of the package, not a hand-maintained
+# subset of an older milestone.  Keep the deliberately test-only fake runtime
+# out, while packaging every source module that production entrypoints may
+# import now or through a scheduled operation recovered after restart.
+ACTIVE_MODULES=tuple(sorted(
+    path.stem for path in (ROOT/"vibecoder").glob("*.py")
+    if path.name != "fake_plugin_runtime.py"
+))
 
 def copy(source: Path, destination: Path, mode: int | None=None):
     destination.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,destination)
@@ -48,7 +51,7 @@ def compress(path: Path) -> None:
 def main() -> int:
     OUTPUT.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="vibecoder-deb-") as temporary:
-        stage=Path(temporary)/"vibecoder_0.0.1_amd64";(stage/"DEBIAN").mkdir(parents=True)
+        stage=Path(temporary)/f"vibecoder_{PACKAGE_VERSION}_amd64";(stage/"DEBIAN").mkdir(parents=True)
         package=stage/"usr/lib/python3/dist-packages/vibecoder";package.mkdir(parents=True)
         for module in ACTIVE_MODULES:copy(ROOT/"vibecoder"/f"{module}.py",package/f"{module}.py",0o644)
         shutil.copytree(ROOT/"vibecoder/migrations",package/"migrations",ignore=shutil.ignore_patterns("__pycache__","*.pyc"))

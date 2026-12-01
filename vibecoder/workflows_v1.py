@@ -44,6 +44,7 @@ class GitHubWorkflowAPI(Protocol):
     def add_label(self, token: str, repository: str, issue_number: int, name: str) -> None: ...
     def remove_label(self, token: str, repository: str, issue_number: int, name: str) -> None: ...
     def create_pull_request(self, token: str, repository: str, *, title: str, head: str, base: str, body: str) -> Mapping[str, Any]: ...
+    def update_pull_request(self, token: str, repository: str, number: int, *, body: str) -> Mapping[str, Any]: ...
     def find_pull_request(self, token: str, repository: str, *, head: str, base: str) -> Mapping[str, Any] | None: ...
     def pull_request(self, token: str, repository: str, number: int) -> Mapping[str, Any]: ...
     def reviews(self, token: str, repository: str, number: int) -> list[Mapping[str, Any]]: ...
@@ -87,6 +88,9 @@ class HttpGitHubWorkflowAPI:
 
     def create_pull_request(self, token: str, repository: str, *, title: str, head: str, base: str, body: str) -> Mapping[str, Any]:
         return self._request(token, "POST", f"/repos/{quote(repository, safe='/')}/pulls", json_body={"title":title,"head":head,"base":base,"body":body})
+
+    def update_pull_request(self, token: str, repository: str, number: int, *, body: str) -> Mapping[str, Any]:
+        return self._request(token, "PATCH", f"/repos/{quote(repository, safe='/')}/pulls/{number}", json_body={"body":body})
 
     def find_pull_request(self, token: str, repository: str, *, head: str, base: str) -> Mapping[str, Any] | None:
         owner=repository.split("/",1)[0];values=self._request(token,"GET",f"/repos/{quote(repository,safe='/')}/pulls",params={"state":"all","head":f"{owner}:{head}","base":base,"per_page":10})
@@ -604,7 +608,16 @@ class WorkflowService:
     def apply_correction(self, review_id: str) -> dict[str, Any]:
         # Review text is already authorized and filtered by poll(). Reuse the
         # original task session/workspace, never an untrusted GitHub identity.
-        row=self.repository.query_one("SELECT rv.*,pr.task_id,pr.head_ref,tr.session_id,tr.workspace_id,tr.result_sha,w.path,t.agent_id,t.agent_revision,a.current_revision,a.status agent_status,i.project_id,c.state cycle_state FROM review_events rv JOIN pull_requests pr ON pr.id=rv.pull_request_id JOIN task_runs tr ON tr.task_id=pr.task_id JOIN tasks t ON t.id=pr.task_id JOIN agents a ON a.id=t.agent_id JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN plan_revision_cycles pc ON pc.plan_revision_id=p.id JOIN plan_cycles c ON c.id=pc.plan_id JOIN issue_workflows i ON i.id=p.issue_id JOIN workspaces w ON w.id=tr.workspace_id WHERE rv.id=?",(review_id,))
+        row=self.repository.query_one("""SELECT rv.*,pr.id pull_request_id,pr.number pull_request_number,
+            pr.task_id,pr.head_ref,tr.session_id,tr.workspace_id,tr.result_sha,w.path,t.agent_id,t.agent_revision,
+            a.current_revision,a.status agent_status,i.project_id,c.state cycle_state,r.canonical_name
+            FROM review_events rv JOIN pull_requests pr ON pr.id=rv.pull_request_id
+            JOIN task_runs tr ON tr.task_id=pr.task_id JOIN tasks t ON t.id=pr.task_id
+            JOIN agents a ON a.id=t.agent_id JOIN plan_revisions p ON p.id=t.plan_revision_id
+            JOIN plan_revision_cycles pc ON pc.plan_revision_id=p.id JOIN plan_cycles c ON c.id=pc.plan_id
+            JOIN issue_workflows i ON i.id=p.issue_id JOIN projects project ON project.id=i.project_id
+            JOIN github_repositories r ON r.id=project.repository_id JOIN workspaces w ON w.id=tr.workspace_id
+            WHERE rv.id=? ORDER BY tr.created_at DESC LIMIT 1""",(review_id,))
         if not row:raise NotFoundError("revisión no encontrada")
         if row["cycle_state"] in {"CANCELLING","CANCELLED"}:raise ConflictError("el plan está cancelado")
         if row["agent_status"]!="ACTIVE" or int(row["current_revision"])!=int(row["agent_revision"]):
@@ -621,6 +634,25 @@ class WorkflowService:
         try:self._push(path,str(row["head_ref"]),token)
         except Exception:self._external_status(op,"UNKNOWN");self._barrier(f"push de corrección incierto {op}");raise
         self._external_status(op,"SUCCEEDED",sha);now=utc_now()
+        task_metadata=self.repository.query_one("""SELECT t.*,p.revision plan_revision,p.canonical_hash plan_digest,
+            i.project_id,i.issue_number,project.base_branch,r.canonical_name,pc.plan_id,c.sequence plan_number,
+            a.identifier agent_identifier FROM tasks t JOIN plan_revisions p ON p.id=t.plan_revision_id
+            JOIN issue_workflows i ON i.id=t.issue_id JOIN projects project ON project.id=i.project_id
+            JOIN github_repositories r ON r.id=project.repository_id JOIN plan_revision_cycles pc ON pc.plan_revision_id=p.id
+            JOIN plan_cycles c ON c.id=pc.plan_id JOIN agents a ON a.id=t.agent_id WHERE t.id=?""",(row["task_id"],))
+        assert task_metadata is not None
+        dependencies=[str(item["visible_ref"]) for item in self.repository.query_all(
+            "SELECT parent.visible_ref FROM task_dependencies d JOIN tasks parent ON parent.id=d.depends_on_task_id WHERE d.task_id=? ORDER BY parent.visible_number",
+            (row["task_id"],))]
+        correction_number=1+int(self.repository.query_one(
+            "SELECT count(*) n FROM corrections WHERE pull_request_id=?",(row["pull_request_id"],))["n"])
+        publication={"id":str(execution["id"]),"attempt_number":correction_number,"base_sha":str(row["result_sha"])}
+        body=pull_request_body(task=task_metadata,dependencies=dependencies,attempt=publication)
+        metadata_op=self._external("GITHUB_PULL_REQUEST_UPDATE","review",review_id,
+            f"correction-pr:{review_id}:{sha}",canonical_json({"body":body,"sha":sha}))
+        try:self.api_factory().update_pull_request(token,str(row["canonical_name"]),int(row["pull_request_number"]),body=body)
+        except Exception:self._external_status(metadata_op,"UNKNOWN");self._barrier(f"actualización de PR incierta {metadata_op}");raise
+        self._external_status(metadata_op,"SUCCEEDED",str(row["pull_request_number"]))
         if existing:self.repository.execute("UPDATE corrections SET status='SUCCEEDED',new_sha=?,updated_at=? WHERE id=?",(sha,now,existing["id"]))
         else:self.repository.execute("INSERT INTO corrections VALUES(?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),row["pull_request_id"],review_id,"AUTHORIZED_REVIEW","SUCCEEDED",row["result_sha"],sha,now,now))
         self.repository.execute("UPDATE pull_requests SET head_sha=?,updated_at=? WHERE id=?",(sha,now,row["pull_request_id"]))

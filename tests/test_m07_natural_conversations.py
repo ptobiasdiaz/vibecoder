@@ -147,6 +147,13 @@ class NaturalConversationTests(unittest.TestCase):
         self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"PENDING")
         self.assertEqual(self.repo.query_one("SELECT count(*) n FROM scheduled_jobs WHERE source_id=? AND state='PENDING'",(request,))["n"],1)
 
+    def test_reconcile_never_requeues_message_superseded_by_later_context(self):
+        first=self.ingest();self.repo.execute("UPDATE conversation_requests SET state='PENDING',error_category='RECONCILED_RETRY' WHERE id=?",(first,))
+        self.api.comments_data.append({"id":208,"user":{"id":7},"body":"newer authorized message","created_at":"2026-11-30T12:01:00+00:00"});self.service.poll("project")
+        result=self.service.reconcile_incomplete_conversations();self.assertGreaterEqual(result["changed"],1)
+        self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(first,))["state"],"REJECTED")
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM scheduled_jobs WHERE source_id=? AND state='PENDING'",(first,))["n"],0)
+
     def test_ambiguous_publication_reconciles_without_second_inference(self):
         request=self.ingest();self.workers.push({"version":1,"intent":"ANSWER","response":"Durable answer"});self.service.interpret_message(request);original=self.api.post_comment
         def ambiguous(*args):

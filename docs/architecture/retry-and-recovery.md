@@ -33,3 +33,15 @@ parten del `result_sha` confirmado de sus predecesoras, no del HEAD remoto.
 
 Con varias predecesoras, vibecoder no inventa una integración cuando sus resultados
 no forman una base inequívoca.
+
+## Identidad estable de tarea en M07.8
+
+Los intentos no crean identidades visibles nuevas. UUID, `issueN-tM`, rama
+`vibecoder/issueN-pP-tM` y título canónico del PR pertenecen a la tarea
+materializada. Cada intento conserva sus propios ID, workspace, lease, base y
+clave de idempotencia. Una corrección mantiene igualmente la tarea y PR.
+
+Restore activa una barrera antes de permitir nuevas materializaciones: así un
+contador antiguo no reutiliza números que pudieran tener ramas o PR posteriores
+al snapshot. Los efectos remotos `UNKNOWN` se reconcilian mediante ledger, UUID,
+rama y SHA, nunca únicamente por el título visible.

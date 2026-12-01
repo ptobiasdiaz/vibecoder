@@ -52,7 +52,7 @@ como optimización posterior a una selección de worker sin afinidad.
 | M07.5 | Conversación natural mediante GitHub Issues | Completado offline |
 | M07.6 | Labels, aprobación, cancelación y reconciliación | Completado offline |
 | M07.7 | Eliminación diferida de workers | Completado offline; aceptación systemd en M07.9 |
-| M07.8 | Nomenclatura de PRs y numeración acumulativa de tareas | Pendiente |
+| M07.8 | Nomenclatura de PRs y numeración acumulativa de tareas | Completado offline; publicación real pendiente de M07.9 |
 | M07.9 | Única campaña de validación integral manual de 0.0.2 | Pendiente |
 | M07.10 | Documentación, paquete Debian y release 0.0.2 | Pendiente |
 

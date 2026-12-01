@@ -59,6 +59,9 @@ validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
 - M07.7 makes schema v8 worker retirements authoritative. DRAINING workers
   receive no new work; RETIRED rows and handles remain historical evidence.
   Never bypass UNKNOWN or delete Unix resources whose ownership is uncertain.
+- M07.8 makes schema v9 Issue-scoped cumulative task numbers authoritative.
+  Public task IDs, canonical branches and PR titles are immutable materialized
+  results; proposals, retries, corrections and administrative plans consume no numbers.
 - The CLI must never open SQLite. Mutations belong to the daemon and use kernel peer credentials.
 - The GitHub PAT is daemon-owned secret material. Never include it in domain
   objects, diagnostics, audit details, exceptions, URLs, arguments or plugin contracts.

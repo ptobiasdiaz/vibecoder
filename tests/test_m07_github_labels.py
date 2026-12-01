@@ -74,6 +74,7 @@ class GitHubLabelLifecycleTests(unittest.TestCase):
     def test_label_approval_materializes_exact_published_revision_and_consumes_action(self):
         issue,plan=self.propose();self.api.event(10,"labeled","vibecoder:approve",created="2099-01-01T10:00:00+00:00");self.service.poll("project")
         self.assertEqual(self.repo.query_one("SELECT plan_hash FROM approvals")["plan_hash"],plan["canonical_hash"]);self.assertEqual(self.repo.query_one("SELECT count(*) n FROM tasks")["n"],1);self.assertNotIn("vibecoder:approve",self.api.labels);self.assertEqual(self.repo.query_one("SELECT state FROM plan_cycles")["state"],"MATERIALIZED")
+        self.assertTrue(any("issue1-t1 — Work — main" in x["body"] for x in self.api.posted))
 
     def test_approval_is_held_for_prior_uninterpreted_message_then_applied(self):
         issue,plan=self.propose();self.api.comments_data.append({"id":45,"user":{"id":7},"body":"Why this task?","created_at":"2099-01-01T09:00:00+00:00"});self.api.event(11,"labeled","vibecoder:approve",created="2099-01-01T10:00:00+00:00");self.service.poll("project");self.assertEqual(self.repo.query_one("SELECT state FROM plan_label_actions")["state"],"HELD")

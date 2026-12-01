@@ -212,7 +212,12 @@ class ControlService:
             return {"issues": self.repository.query_all("SELECT id,project_id,issue_number,status,updated_at FROM issue_workflows ORDER BY updated_at DESC"),
                     "plans": self.repository.query_all("SELECT p.id,p.issue_id,p.revision,p.contract_version,p.canonical_hash,m.status materialization_status,m.error materialization_error,p.created_at FROM plan_revisions p LEFT JOIN plan_materializations m ON m.plan_revision_id=p.id ORDER BY p.created_at DESC"),
                     "agent_operations": self.repository.query_all("SELECT plan_revision_id,ordinal,operation,identifier,expected_revision,status,result_agent_id,result_revision FROM plan_agent_operations ORDER BY plan_revision_id,ordinal"),
-                    "tasks": self.repository.query_all("SELECT t.id,t.logical_id,a.identifier agent,t.agent_revision,t.status,t.updated_at FROM tasks t JOIN agents a ON a.id=t.agent_id ORDER BY t.created_at"),
+                    "tasks": self.repository.query_all("""SELECT t.id,t.logical_id,t.visible_number,t.visible_ref,t.title,
+                        t.canonical_branch,t.canonical_pr_title,i.issue_number,c.sequence plan_number,
+                        a.identifier agent,t.agent_revision,t.status,t.updated_at
+                        FROM tasks t JOIN agents a ON a.id=t.agent_id JOIN issue_workflows i ON i.id=t.issue_id
+                        JOIN plan_revision_cycles pc ON pc.plan_revision_id=t.plan_revision_id
+                        JOIN plan_cycles c ON c.id=pc.plan_id ORDER BY i.project_id,i.issue_number,t.visible_number"""),
                     "conversations": self.repository.query_all("""SELECT q.id,i.issue_number,q.kind,q.state,
                         a.identifier target_agent,q.attempt_count,q.error_category,q.created_at,q.updated_at
                         FROM conversation_requests q JOIN issue_workflows i ON i.id=q.issue_id
@@ -226,7 +231,9 @@ class ControlService:
                         a.activation_generation,a.state,a.reason,e.actor_github_id,e.remote_created_at FROM plan_label_actions a
                         JOIN github_label_events e ON e.id=a.label_event_id ORDER BY e.remote_created_at,e.remote_event_id"""),
                     "label_projection": self.repository.query_all("SELECT * FROM issue_label_projection ORDER BY issue_id"),
-                    "pull_requests": self.repository.query_all("SELECT id,number,status,head_ref,base_ref,updated_at FROM pull_requests ORDER BY created_at")}
+                    "pull_requests": self.repository.query_all("""SELECT pr.id,pr.number,pr.status,pr.head_ref,pr.base_ref,
+                        t.id task_id,t.visible_ref,t.canonical_pr_title,pr.updated_at FROM pull_requests pr
+                        JOIN tasks t ON t.id=pr.task_id ORDER BY pr.created_at""")}
         if operation == "workflow.poll":
             if self.scheduler is None: raise ValueError("scheduler no disponible")
             if self.projects is None: raise ValueError("proyectos no disponibles")
@@ -253,9 +260,11 @@ class ControlService:
                     WHERE agent_id=? ORDER BY created_at DESC LIMIT 20""",(agent.id,))
                 continuity=self.repository.query_one("""SELECT mode,worker_id,history_cursor,reason,created_at
                     FROM agent_continuity_decisions WHERE agent_id=? ORDER BY created_at DESC,id DESC LIMIT 1""",(agent.id,))
-                assignments=self.repository.query_all("""SELECT t.id,t.logical_id,t.agent_revision,t.status,p.id plan_revision_id,
-                    i.issue_number FROM tasks t JOIN plan_revisions p ON p.id=t.plan_revision_id
-                    JOIN issue_workflows i ON i.id=p.issue_id WHERE t.agent_id=? ORDER BY t.created_at""",(agent.id,))
+                assignments=self.repository.query_all("""SELECT t.id,t.logical_id,t.visible_number,t.visible_ref,
+                    t.canonical_branch,t.canonical_pr_title,t.agent_revision,t.status,p.id plan_revision_id,
+                    i.issue_number,c.sequence plan_number FROM tasks t JOIN plan_revisions p ON p.id=t.plan_revision_id
+                    JOIN issue_workflows i ON i.id=t.issue_id JOIN plan_revision_cycles pc ON pc.plan_revision_id=p.id
+                    JOIN plan_cycles c ON c.id=pc.plan_id WHERE t.agent_id=? ORDER BY i.issue_number,t.visible_number""",(agent.id,))
                 operations=self.repository.query_all("""SELECT o.operation,o.status,o.result_revision,p.id plan_revision_id,
                     i.issue_number FROM plan_agent_operations o JOIN plan_revisions p ON p.id=o.plan_revision_id
                     JOIN issue_workflows i ON i.id=p.issue_id WHERE o.result_agent_id=? ORDER BY p.created_at""",(agent.id,))

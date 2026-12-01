@@ -19,7 +19,7 @@ class Identity:
     def credential_for_internal_use(self): return "secret-test-token", {"github_user_id":7,"login":"owner"}
 
 class API:
-    def __init__(self): self.posted=[];self.current_sha=None;self.labels={"vibecoder:active"};self.events_data=[{"id":1,"event":"labeled","label":{"name":"vibecoder:active"},"actor":{"id":7},"created_at":"2026-01-01T00:00:00+00:00"}]
+    def __init__(self): self.posted=[];self.pull_requests=[];self.current_sha=None;self.branches={};self.labels={"vibecoder:active"};self.events_data=[{"id":1,"event":"labeled","label":{"name":"vibecoder:active"},"actor":{"id":7},"created_at":"2026-01-01T00:00:00+00:00"}]
     def issues(self, token, repository):
         return [{"id":101,"number":1,"user":{"id":7},"body":"Build it","labels":[{"name":x} for x in sorted(self.labels)],"created_at":"2026-01-01T00:00:00+00:00"},
                 {"id":102,"number":2,"user":{"id":99},"body":"SECRET UNTRUSTED","created_at":"2026-01-01T00:00:00+00:00"}]
@@ -29,11 +29,13 @@ class API:
     def add_label(self,t,r,i,n): self.labels.add(n)
     def remove_label(self,t,r,i,n): self.labels.discard(n)
     def post_comment(self, token, repository, issue_number, body): self.posted.append(body); return {"id":501}
-    def create_pull_request(self,*a,**kw): return {"id":900,"number":3}
+    def create_pull_request(self,*a,**kw):
+        value={"id":900,"number":3,**kw};self.pull_requests.append(value);return value
     def find_pull_request(self,*a,**kw): return None
     def pull_request(self,*a,**kw): return {"merged":False}
     def reviews(self,*a,**kw): return []
-    def branch_sha(self,*a,**kw): return self.current_sha
+    def branch_sha(self,*a,**kw):
+        branch=str(a[-1]);return self.branches.get(branch,self.current_sha if branch=="main" else None)
 
 class Workers:
     def __init__(self, repo): self.repo=repo;self.commit_changes=False
@@ -136,7 +138,18 @@ class M06WorkflowTests(unittest.TestCase):
         subprocess.run(("git","init","-b","main",str(base)),check=True,stdout=subprocess.DEVNULL)
         (base/"README.md").write_text("demo\n");subprocess.run(("git","-C",str(base),"add","README.md"),check=True);subprocess.run(("git","-C",str(base),"-c","user.name=test","-c","user.email=test@example.invalid","commit","-m","initial"),check=True,stdout=subprocess.DEVNULL)
         sha=subprocess.check_output(("git","-C",str(base),"rev-parse","HEAD"),text=True).strip();self.repo.execute("UPDATE projects SET remote_sha=? WHERE id='project'",(sha,));self.repo.execute("INSERT INTO workspaces VALUES('base','project','PROJECT',?,'main',?,'READY',?,?)",(str(base),sha,"2026-01-01T00:00:00+00:00","2026-01-01T00:00:00+00:00"))
-        task=self.repo.query_one("SELECT id FROM tasks");run=self.service.execute_task(task["id"]);self.assertEqual(run["status"],"SUCCEEDED");self.assertEqual(self.repo.query_one("SELECT count(*) n FROM pull_requests")["n"],1)
+        task=self.repo.query_one("SELECT * FROM tasks");run=self.service.execute_task(task["id"]);self.assertEqual(run["status"],"SUCCEEDED");self.assertEqual(self.repo.query_one("SELECT count(*) n FROM pull_requests")["n"],1)
+        self.assertEqual(task["visible_ref"],"issue1-t1");self.assertEqual(task["canonical_branch"],"vibecoder/issue1-p1-t1")
+        self.assertEqual(self.api.pull_requests[0]["title"],"issue1-t1: Implement");self.assertIn('"task_ref":"issue1-t1"',self.api.pull_requests[0]["body"]);self.assertIn(f"vibecoder-task-metadata:v1:{task['id']}",self.api.pull_requests[0]["body"])
+
+    def test_canonical_branch_collision_is_blocked_without_overwrite_or_random_suffix(self):
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");plan=self.service.generate_plan(issue["id"]);self.service.approve_plan(issue["id"],plan["canonical_hash"],7,"approval")
+        base=Path(self.temp.name)/"state"/"workspaces"/"project";base.mkdir(parents=True);subprocess.run(("git","init","-b","main",str(base)),check=True,stdout=subprocess.DEVNULL)
+        (base/"README.md").write_text("demo\n");subprocess.run(("git","-C",str(base),"add","README.md"),check=True);subprocess.run(("git","-C",str(base),"-c","user.name=test","-c","user.email=test@example.invalid","commit","-m","initial"),check=True,stdout=subprocess.DEVNULL)
+        sha=subprocess.check_output(("git","-C",str(base),"rev-parse","HEAD"),text=True).strip();self.repo.execute("UPDATE projects SET remote_sha=? WHERE id='project'",(sha,));self.repo.execute("INSERT INTO workspaces VALUES('base','project','PROJECT',?,'main',?,'READY',?,?)",(str(base),sha,"2026-01-01T00:00:00+00:00","2026-01-01T00:00:00+00:00"))
+        task=self.repo.query_one("SELECT * FROM tasks");self.api.branches[task["canonical_branch"]]="f"*40
+        with self.assertRaisesRegex(Exception,"rama canónica ya existe"):self.service.execute_task(task["id"])
+        self.assertEqual(self.api.branches,{task["canonical_branch"]:"f"*40});self.assertEqual(self.repo.query_one("SELECT status FROM tasks WHERE id=?",(task["id"],))["status"],"BLOCKED");self.assertEqual(self.repo.query_one("SELECT count(*) n FROM pull_requests")["n"],0)
 
     def test_independent_task_refreshes_stale_project_sha_from_remote_head(self):
         self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");plan=self.service.generate_plan(issue["id"]);self.service.approve_plan(issue["id"],plan["canonical_hash"],7,"approval")
@@ -202,6 +215,7 @@ class M06WorkflowTests(unittest.TestCase):
         correction=self.service.apply_correction("review")
         self.assertNotEqual(correction["new_sha"],run["result_sha"])
         self.assertEqual(self.repo.query_one("SELECT head_sha FROM pull_requests WHERE id=?",(pr["id"],))["head_sha"],correction["new_sha"])
+        identity=self.repo.query_one("SELECT visible_number,visible_ref,canonical_branch,canonical_pr_title FROM tasks WHERE id=?",(task["id"],));self.assertEqual((identity["visible_number"],identity["visible_ref"],identity["canonical_branch"]),(1,"issue1-t1","vibecoder/issue1-p1-t1"));self.assertEqual(self.repo.query_one("SELECT last_number FROM issue_task_counters")["last_number"],1)
 
     def test_dependent_task_starts_from_verified_predecessor_result(self):
         self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");plan=self.service.generate_plan(issue["id"]);self.service.approve_plan(issue["id"],plan["canonical_hash"],7,"approval")
@@ -209,8 +223,8 @@ class M06WorkflowTests(unittest.TestCase):
         subprocess.run(("git","init","-b","main",str(base)),check=True,stdout=subprocess.DEVNULL)
         (base/"README.md").write_text("demo\n");subprocess.run(("git","-C",str(base),"add","README.md"),check=True);subprocess.run(("git","-C",str(base),"-c","user.name=test","-c","user.email=test@example.invalid","commit","-m","initial"),check=True,stdout=subprocess.DEVNULL)
         sha=subprocess.check_output(("git","-C",str(base),"rev-parse","HEAD"),text=True).strip();self.repo.execute("UPDATE projects SET remote_sha=? WHERE id='project'",(sha,));self.repo.execute("INSERT INTO workspaces VALUES('base','project','PROJECT',?,'main',?,'READY',?,?)",(str(base),sha,"2026-01-01T00:00:00+00:00","2026-01-01T00:00:00+00:00"))
-        first=self.repo.query_one("SELECT id,plan_revision_id,agent_id,agent_revision FROM tasks");run=self.service.execute_task(first["id"])
-        second="dependent";now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?)",(second,first["plan_revision_id"],"verify",first["agent_id"],first["agent_revision"],"Verify predecessor","[]","PENDING",now,now));self.repo.execute("INSERT INTO task_dependencies VALUES(?,?)",(second,first["id"]))
+        first=self.repo.query_one("SELECT id,plan_revision_id,issue_id,visible_number,agent_id,agent_revision FROM tasks");run=self.service.execute_task(first["id"])
+        second="dependent";now="2026-01-01T00:00:00+00:00";self.repo.execute("UPDATE issue_task_counters SET last_number=2 WHERE issue_id=?",(first["issue_id"],));self.repo.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(second,first["plan_revision_id"],first["issue_id"],"verify",2,"issue1-t2","Verify predecessor","vibecoder/issue1-p1-t2","issue1-t2: Verify predecessor",first["agent_id"],first["agent_revision"],"Verify predecessor","[]","PENDING",now,now));self.repo.execute("INSERT INTO task_dependencies VALUES(?,?)",(second,first["id"]))
         with self.assertRaisesRegex(Exception,"sin producir cambios"):
             self.service.execute_task(second)
         dependent=self.repo.query_one("SELECT tr.base_sha,w.path,tr.status FROM task_runs tr JOIN workspaces w ON w.id=tr.workspace_id WHERE tr.task_id=?",(second,))
@@ -239,7 +253,7 @@ class M06WorkflowTests(unittest.TestCase):
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])
-        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],8)
+        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],9)
         self.repo.execute("INSERT INTO audit_events VALUES('after','test','test','test',NULL,'SUCCEEDED','{}',?)",(now,))
         restored=service.restore(created["id"],"test");self.assertTrue(restored["recovery_barrier"])
         self.assertIsNone(self.repo.query_one("SELECT 1 FROM audit_events WHERE id='after'"))

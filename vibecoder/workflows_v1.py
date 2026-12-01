@@ -28,6 +28,8 @@ from .github_identity import GitHubVerificationError, GitHubFailureCategory, utc
 from .github_labels import BY_NAME, LABELS, STATE_LABELS, aggregate_plan_state
 from .multi_agent_plans import MultiAgentPlanService, canonical_json
 from .sqlite import SQLiteRepository
+from .task_naming import (canonical_branch, canonical_pr_title, has_task_marker,
+                          pull_request_body, task_reference)
 
 MARKER = "<!-- vibecoder:plan:"
 LOGICAL_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
@@ -281,7 +283,13 @@ class WorkflowService:
         changed=self.approve_plan(str(action["issue_id"]),str(action["plan_digest"]),int(action["actor_github_id"]),str(action["remote_event_id"]))
         self.repository.execute("UPDATE plan_label_actions SET state='APPLIED',reason=NULL,updated_at=? WHERE id=?",(utc_now(),action["id"]));self.repository.execute("UPDATE github_label_events SET processing_state='PROCESSED',result='APPROVED' WHERE id=?",(event_id,))
         self.repository.execute("UPDATE plan_cycles SET state='MATERIALIZED',updated_at=? WHERE id=?",(utc_now(),action["plan_id"]));self._consume_action(action,"vibecoder:approve",api,token)
-        self._publish_notice(str(action["issue_id"]),f"approved:{action['plan_revision_id']}",f"El plan revisión {self.repository.query_one('SELECT revision FROM plan_revisions WHERE id=?',(action['plan_revision_id'],))['revision']} ha sido aprobado y materializado. El trabajo autorizado queda disponible para ejecución.",api,token)
+        plan_info=self.repository.query_one("""SELECT p.revision,c.sequence FROM plan_revisions p
+            JOIN plan_revision_cycles pc ON pc.plan_revision_id=p.id JOIN plan_cycles c ON c.id=pc.plan_id
+            WHERE p.id=?""",(action["plan_revision_id"],))
+        task_lines=[f"- {row['visible_ref']} — {row['title']} — {row['agent']}" for row in self.repository.query_all(
+            "SELECT t.visible_ref,t.title,a.identifier agent FROM tasks t JOIN agents a ON a.id=t.agent_id WHERE t.plan_revision_id=? ORDER BY t.visible_number",(action["plan_revision_id"],))]
+        task_text=("\n\nTareas:\n\n"+"\n".join(task_lines)) if task_lines else ""
+        self._publish_notice(str(action["issue_id"]),f"approved:{action['plan_revision_id']}",f"El plan p{plan_info['sequence']} (revisión {plan_info['revision']}) ha sido aprobado y materializado. El trabajo autorizado queda disponible para ejecución.{task_text}",api,token)
         return changed
 
     def _process_plan_actions(self,issue_id,counts,api,token):
@@ -444,7 +452,14 @@ class WorkflowService:
         return self.repository.query_one("SELECT * FROM workflow_publications WHERE plan_revision_id=?", (plan_id,)) or {}
 
     def execute_task(self, task_id: str) -> dict[str, Any]:
-        task=self.repository.query_one("SELECT t.*,p.issue_id,i.project_id,i.issue_number,pr.base_branch,pr.remote_sha,r.canonical_name FROM tasks t JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN issue_workflows i ON i.id=p.issue_id JOIN projects pr ON pr.id=i.project_id JOIN github_repositories r ON r.id=pr.repository_id WHERE t.id=?",(task_id,))
+        task=self.repository.query_one("""SELECT t.*,p.revision plan_revision,p.canonical_hash plan_digest,
+            i.project_id,i.issue_number,pr.base_branch,pr.remote_sha,r.canonical_name,
+            pc.plan_id,c.sequence plan_number,a.identifier agent_identifier
+            FROM tasks t JOIN plan_revisions p ON p.id=t.plan_revision_id
+            JOIN issue_workflows i ON i.id=t.issue_id JOIN projects pr ON pr.id=i.project_id
+            JOIN github_repositories r ON r.id=pr.repository_id
+            JOIN plan_revision_cycles pc ON pc.plan_revision_id=p.id JOIN plan_cycles c ON c.id=pc.plan_id
+            JOIN agents a ON a.id=t.agent_id WHERE t.id=?""",(task_id,))
         if not task:raise NotFoundError("tarea no encontrada")
         cycle=self.repository.query_one("SELECT p.state FROM plan_cycles p JOIN plan_revision_cycles c ON c.plan_id=p.id WHERE c.plan_revision_id=?",(task["plan_revision_id"],))
         if cycle and cycle["state"] in {"CANCELLING","CANCELLED"}:
@@ -474,7 +489,7 @@ class WorkflowService:
                 now=utc_now();self.repository.execute("UPDATE projects SET remote_sha=?,updated_at=? WHERE id=?",(start_sha,now,task["project_id"]))
                 self.repository.execute("UPDATE workspaces SET base_sha=?,updated_at=? WHERE id=?",(start_sha,now,project_workspace["id"]))
         attempt=self._begin_attempt("TASK",task_id,"scheduler",base_sha=start_sha,base_source=base_source)
-        branch=self._task_branch(int(task["issue_number"]),str(task["logical_id"]),str(task["plan_revision_id"])); workspace_id=str(uuid.uuid5(uuid.NAMESPACE_URL,f"task-workspace:{task_id}:attempt:{attempt['attempt_number']}")); root=Path(str(project_workspace["path"])).parent; destination=root/workspace_id
+        branch=str(task["canonical_branch"]); workspace_id=str(uuid.uuid5(uuid.NAMESPACE_URL,f"task-workspace:{task_id}:attempt:{attempt['attempt_number']}")); root=Path(str(project_workspace["path"])).parent; destination=root/workspace_id
         if destination.parent!=root or destination.is_symlink():raise OperationError("ruta de tarea insegura")
         run_id=str(existing["id"]) if existing else str(uuid.uuid4());now=utc_now()
         if not existing:self.repository.execute("INSERT INTO task_runs VALUES(?,?,NULL,NULL,NULL,?,?,NULL,'PREPARING',?,?)",(run_id,task_id,branch,start_sha,now,now))
@@ -502,8 +517,8 @@ class WorkflowService:
             self._git(destination,"remote","set-url","origin",f"https://github.com/{task['canonical_name']}.git")
         if not self.repository.query_one("SELECT 1 FROM workspaces WHERE id=?",(workspace_id,)):
             self.repository.execute("INSERT INTO workspaces VALUES(?,?,?,?,?,?,?,?,?)",(workspace_id,task["project_id"],"TASK",str(destination),task["base_branch"],start_sha,"READY",now,now))
-        prompt=(f"Ejecutas una tarea aprobada como agente permanente {assigned['identifier']} (revisión {task['agent_revision']}). "
-                f"Implementa exclusivamente {task['logical_id']}: {task['description']}. Criterios: {task['acceptance_json']}. "
+        prompt=(f"Ejecutas {task['visible_ref']} del plan issue{task['issue_number']}-p{task['plan_number']} como agente permanente {assigned['identifier']} (revisión {task['agent_revision']}). "
+                f"Su identificador local aprobado fue {task['logical_id']}. Implementa exclusivamente: {task['description']}. Criterios: {task['acceptance_json']}. "
                 "No alteres el plan ni tus responsabilidades oficiales. Puedes proponer conocimiento técnico en Git dentro del alcance; "
                 "solo un merge humano lo consolida. Trabaja en el workspace asignado. No uses GitHub, no hagas push ni merge.")
         self.repository.execute("UPDATE task_runs SET workspace_id=?,status='RUNNING',updated_at=? WHERE id=?",(workspace_id,utc_now(),run_id));self.repository.execute("UPDATE workflow_attempts SET workspace_id=?,updated_at=? WHERE id=?",(workspace_id,utc_now(),attempt["id"]));self.repository.execute("UPDATE tasks SET status='RUNNING',updated_at=? WHERE id=?",(utc_now(),task_id))
@@ -545,6 +560,11 @@ class WorkflowService:
         if self._plan_revision_is_cancelling(str(task["plan_revision_id"])):
             return self._finish_cancelled_task(attempt,run_id,task_id,sha)
         push_op=self._external("GIT_PUSH","task",task_id,f"push:{task_id}:{sha}",sha)
+        remote_branch=self.api_factory().branch_sha(token,str(task["canonical_name"]),branch)
+        if remote_branch is not None:
+            self._external_status(push_op,"FAILED")
+            self.repository.execute("UPDATE tasks SET status='BLOCKED',updated_at=? WHERE id=?",(utc_now(),task_id))
+            raise ConflictError("la rama canónica ya existe sin propiedad verificable")
         try:self._push(destination,branch,token)
         except Exception:self._finish_attempt(attempt,"UNKNOWN","AMBIGUOUS","GIT_PUSH_UNKNOWN");self._external_status(push_op,"UNKNOWN");self._barrier(f"push incierto {push_op}");raise
         self._external_status(push_op,"SUCCEEDED",sha)
@@ -552,10 +572,15 @@ class WorkflowService:
         # still prevents starting the subsequent PR publication.
         if self._plan_revision_is_cancelling(str(task["plan_revision_id"])):
             return self._finish_cancelled_task(attempt,run_id,task_id,sha)
-        pr_op=self._external("GITHUB_PULL_REQUEST","task",task_id,f"pr:{task_id}",sha)
+        dependencies=[str(row["visible_ref"]) for row in self.repository.query_all("SELECT p.visible_ref FROM task_dependencies d JOIN tasks p ON p.id=d.depends_on_task_id WHERE d.task_id=? ORDER BY p.visible_number",(task_id,))]
+        body=pull_request_body(task=task,dependencies=dependencies,attempt=attempt)
+        pr_payload=canonical_json({"title":task["canonical_pr_title"],"head":branch,"base":task["base_branch"],"body":body,"sha":sha})
+        pr_op=self._external("GITHUB_PULL_REQUEST","task",task_id,f"pr:{task_id}",pr_payload)
         try:
             remote=self.api_factory().find_pull_request(token,str(task["canonical_name"]),head=branch,base=str(task["base_branch"]))
-            if remote is None:remote=self.api_factory().create_pull_request(token,str(task["canonical_name"]),title=f"{task['logical_id']}: {task['description'][:120]}",head=branch,base=str(task["base_branch"]),body=f"Closes #{task['issue_number']}\n\nGenerado por vibecoder; revisión y merge exclusivamente humanos.")
+            if remote is not None and not has_task_marker(str(remote.get("body") or ""),task_id):
+                raise ConflictError("el PR remoto candidato no demuestra pertenecer a la tarea")
+            if remote is None:remote=self.api_factory().create_pull_request(token,str(task["canonical_name"]),title=str(task["canonical_pr_title"]),head=branch,base=str(task["base_branch"]),body=body)
         except Exception:self._finish_attempt(attempt,"UNKNOWN","AMBIGUOUS","PULL_REQUEST_UNKNOWN");self._external_status(pr_op,"UNKNOWN");self._barrier(f"creación de PR incierta {pr_op}");raise
         self._external_status(pr_op,"SUCCEEDED",str(remote["id"]));prid=str(uuid.uuid4());done=utc_now();self.repository.execute("INSERT INTO pull_requests VALUES(?,?,?,?,?,?,?,?,?,?,?)",(prid,task_id,int(remote["id"]),int(remote["number"]),branch,task["base_branch"],sha,"OPEN",None,done,done));self.repository.execute("UPDATE task_runs SET result_sha=?,status='SUCCEEDED',updated_at=? WHERE id=?",(sha,done,run_id));self.repository.execute("UPDATE workflow_attempts SET result_sha=?,updated_at=? WHERE id=?",(sha,done,attempt["id"]));self.repository.execute("UPDATE tasks SET status='COMPLETED',updated_at=? WHERE id=?",(done,task_id));self._finish_attempt(attempt,"SUCCEEDED",None,None)
         for dependent in self.repository.query_all("SELECT t.id FROM tasks t JOIN task_dependencies d ON d.task_id=t.id WHERE d.depends_on_task_id=? AND t.status='PENDING' AND NOT EXISTS(SELECT 1 FROM task_dependencies x JOIN tasks prerequisite ON prerequisite.id=x.depends_on_task_id WHERE x.task_id=t.id AND prerequisite.status NOT IN ('COMPLETED','MERGED'))",(task_id,)):
@@ -615,14 +640,17 @@ class WorkflowService:
             raise ConflictError("la revisión ya tiene una aprobación distinta")
         if not prior:
             with self.repository.transaction():
-                self.repository.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?)", (str(uuid.uuid4()),plan["id"],digest,github_user_id,remote_event_id,now))
+                self.repository.execute("INSERT OR IGNORE INTO approvals VALUES(?,?,?,?,?,?)", (str(uuid.uuid4()),plan["id"],digest,github_user_id,remote_event_id,now))
             prior = self.repository.query_one("SELECT * FROM approvals WHERE plan_revision_id=?", (plan["id"],))
         assert prior is not None
+        if prior["plan_hash"] != digest or int(prior["approver_github_id"]) != github_user_id:
+            raise ConflictError("la revisión ya tiene una aprobación distinta")
         if not materialized:
-            self.repository.execute("INSERT INTO plan_materializations VALUES(?,?,?,'PENDING',0,0,NULL,?,?)",
-                                    (str(uuid.uuid4()),plan["id"],prior["id"],now,now))
+            with self.repository.transaction():
+                self.repository.execute("INSERT OR IGNORE INTO plan_materializations VALUES(?,?,?,'PENDING',0,0,NULL,?,?)",
+                                        (str(uuid.uuid4()),plan["id"],prior["id"],now,now))
         try:
-            self._materialize_tasks(plan, prior)
+            changed=self._materialize_tasks(plan, prior)
         except (ConflictError, ValidationError) as exc:
             self.repository.execute("UPDATE plan_materializations SET status='CONFLICT',error=?,updated_at=? WHERE plan_revision_id=?",
                                     (str(exc),utc_now(),plan["id"]))
@@ -635,7 +663,7 @@ class WorkflowService:
             self.repository.execute("UPDATE issue_workflows SET status='APPROVED',updated_at=? WHERE id=?", (utc_now(),issue_id))
             for task in self.repository.query_all("SELECT t.id,t.logical_id FROM tasks t WHERE t.plan_revision_id=? AND NOT EXISTS(SELECT 1 FROM task_dependencies d WHERE d.task_id=t.id)", (plan["id"],)):
                 self._schedule(str(issue["project_id"]),"EXECUTE_TASK","task",str(task["id"]),f"execute-task:{task['id']}",20)
-        return 1
+        return 1 if changed else 0
 
     def interpret_message(self, request_id: str) -> dict[str, Any]:
         request=self._conversation_request(request_id)
@@ -802,7 +830,7 @@ class WorkflowService:
         return {"changed":True,"issue_number":issue_number,"state":"PENDING"}
 
     def retry_task(self, query: str, actor: str) -> dict[str, Any]:
-        rows=self.repository.query_all("SELECT t.*,i.project_id,i.issue_number FROM tasks t JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN issue_workflows i ON i.id=p.issue_id WHERE t.id=? OR t.logical_id=? COLLATE NOCASE",(query,query))
+        rows=self.repository.query_all("SELECT t.*,i.project_id,i.issue_number FROM tasks t JOIN issue_workflows i ON i.id=t.issue_id WHERE t.id=? OR t.visible_ref=? COLLATE NOCASE",(query,query))
         exact=[row for row in rows if row["id"]==query]
         if exact:task=exact[0]
         elif not rows:raise NotFoundError("tarea no encontrada")
@@ -822,16 +850,19 @@ class WorkflowService:
         now=utc_now();self.repository.execute("UPDATE tasks SET status='PENDING',updated_at=? WHERE id=?",(now,task["id"]))
         self._schedule(str(task["project_id"]),"EXECUTE_TASK","task",str(task["id"]),f"task-retry:{task['id']}:{uuid.uuid4()}",20)
         self._audit_retry(actor,"task.retry","task",str(task["id"]),{"issue_number":task["issue_number"]})
-        return {"changed":True,"task_id":task["id"],"logical_id":task["logical_id"],"state":"PENDING"}
+        return {"changed":True,"task_id":task["id"],"logical_id":task["logical_id"],"visible_ref":task["visible_ref"],"state":"PENDING"}
 
     def attempts(self, operation_kind: str | None = None, operation_id: str | None = None) -> list[dict[str, Any]]:
-        sql="SELECT * FROM workflow_attempts";params=[];clauses=[]
-        if operation_kind:clauses.append("operation_kind=?");params.append(operation_kind.upper())
-        if operation_id:clauses.append("operation_id=?");params.append(operation_id)
+        sql="""SELECT w.*,t.visible_ref,t.canonical_branch,t.canonical_pr_title
+            FROM workflow_attempts w LEFT JOIN tasks t ON w.operation_kind='TASK' AND t.id=w.operation_id""";params=[];clauses=[]
+        if operation_kind:clauses.append("w.operation_kind=?");params.append(operation_kind.upper())
+        if operation_id:clauses.append("w.operation_id=?");params.append(operation_id)
         if clauses:sql += " WHERE " + " AND ".join(clauses)
-        return self.repository.query_all(sql+" ORDER BY created_at,attempt_number",params)
+        return self.repository.query_all(sql+" ORDER BY w.created_at,w.attempt_number",params)
 
-    def _materialize_tasks(self, plan: Mapping[str, Any], approval: Mapping[str, Any]) -> None:
+    def _materialize_tasks(self, plan: Mapping[str, Any], approval: Mapping[str, Any]) -> bool:
+        if self.repository.query_one("SELECT 1 FROM recovery_barriers WHERE status='ACTIVE' LIMIT 1"):
+            raise ConflictError("la materialización está bloqueada por reconciliación pendiente")
         issue = self._issue(str(plan["issue_id"])); project_id = str(issue["project_id"])
         planning=MultiAgentPlanService(self.repository); validated=planning.validate(project_id,json.loads(str(plan["plan_json"])))
         snapshot={item["identifier"]:item for item in json.loads(str(plan["catalog_json"]))["agents"]}
@@ -841,12 +872,17 @@ class WorkflowService:
             expected=snapshot.get(task.agent); current=planning.agents.get_by_identifier(project_id,task.agent)
             if expected is None or int(expected["revision"])!=current.current_revision or expected["status"]!=current.status.value:
                 raise ConflictError("las precondiciones del agente asignado quedaron obsoletas")
+        cycle=self.repository.query_one("""SELECT c.id,c.sequence FROM plan_revision_cycles pc
+            JOIN plan_cycles c ON c.id=pc.plan_id WHERE pc.plan_revision_id=?""",(plan["id"],))
+        if not cycle:raise ConflictError("la revisión no pertenece a un plan visible")
         ids={t.logical_id:str(uuid.uuid5(uuid.UUID(str(plan["id"])),t.logical_id)) for t in validated.tasks}; now=utc_now()
         provenance={"source":"approved_plan","issue_id":plan["issue_id"],"plan_revision_id":plan["id"],
                     "plan_revision":plan["revision"],"plan_hash":plan["canonical_hash"],
                     "approval_id":approval["id"],"approver_github_id":approval["approver_github_id"]}
         service=AgentService(self.repository)
         with self.repository.transaction():
+            current=self.repository.query_one("SELECT status FROM plan_materializations WHERE plan_revision_id=?",(plan["id"],))
+            if current and current["status"]=="SUCCEEDED":return False
             for ordinal, operation in enumerate(validated.operations):
                 payload=operation.payload
                 if operation.operation=="create":
@@ -860,14 +896,26 @@ class WorkflowService:
                     else:result=service.reactivate(agent.id,provenance=provenance)
                 self.repository.execute("UPDATE plan_agent_operations SET status='APPLIED',result_agent_id=?,result_revision=? WHERE plan_revision_id=? AND ordinal=?",
                                         (result.id,result.current_revision,plan["id"],ordinal))
-            for task in validated.tasks:
+            first_number=0
+            if validated.tasks:
+                self.repository.execute("INSERT OR IGNORE INTO issue_task_counters VALUES(?,0,?)",(plan["issue_id"],now))
+                counter=self.repository.query_one("SELECT last_number FROM issue_task_counters WHERE issue_id=?",(plan["issue_id"],))
+                first_number=int(counter["last_number"])+1
+                self.repository.execute("UPDATE issue_task_counters SET last_number=last_number+?,updated_at=? WHERE issue_id=?",(len(validated.tasks),now,plan["issue_id"]))
+            for offset,task in enumerate(validated.tasks):
                 agent=service.get_by_identifier(project_id,task.agent)
                 if agent.status.value!="ACTIVE":raise ConflictError("el agente asignado no está ACTIVE")
-                self.repository.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?)", (ids[task.logical_id],plan["id"],task.logical_id,agent.id,agent.current_revision,task.description,json.dumps(task.acceptance),"PENDING",now,now))
+                number=first_number+offset;visible=task_reference(int(issue["issue_number"]),number)
+                branch=canonical_branch(int(issue["issue_number"]),int(cycle["sequence"]),number)
+                pr_title=canonical_pr_title(int(issue["issue_number"]),number,task.title)
+                self.repository.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (ids[task.logical_id],plan["id"],plan["issue_id"],task.logical_id,number,visible,task.title,branch,pr_title,
+                     agent.id,agent.current_revision,task.description,json.dumps(task.acceptance),"PENDING",now,now))
             for task in validated.tasks:
                 for dependency in task.dependencies: self.repository.execute("INSERT OR IGNORE INTO task_dependencies VALUES(?,?)", (ids[task.logical_id],ids[dependency]))
             self.repository.execute("UPDATE plan_materializations SET status='SUCCEEDED',operation_count=?,task_count=?,error=NULL,updated_at=? WHERE plan_revision_id=?",
                                     (len(validated.operations),len(validated.tasks),now,plan["id"]))
+        return True
 
     def _poll_pull_requests(self, project, token, api, authorized) -> int:
         merged=0
@@ -964,8 +1012,8 @@ class WorkflowService:
         return row
     def _conversation_operational_context(self,issue_id):
         return {"plans":self.repository.query_all("SELECT p.id,p.revision,p.canonical_hash,CASE WHEN a.id IS NULL THEN 'PENDING_APPROVAL' ELSE 'APPROVED' END status FROM plan_revisions p LEFT JOIN approvals a ON a.plan_revision_id=p.id WHERE p.issue_id=? ORDER BY p.revision",(issue_id,)),
-            "tasks":self.repository.query_all("SELECT t.logical_id,a.identifier agent,t.status FROM tasks t JOIN agents a ON a.id=t.agent_id JOIN plan_revisions p ON p.id=t.plan_revision_id WHERE p.issue_id=? ORDER BY t.created_at",(issue_id,)),
-            "pull_requests":self.repository.query_all("SELECT pr.number,pr.status,t.logical_id FROM pull_requests pr JOIN tasks t ON t.id=pr.task_id JOIN plan_revisions p ON p.id=t.plan_revision_id WHERE p.issue_id=? ORDER BY pr.created_at",(issue_id,)),
+            "tasks":self.repository.query_all("SELECT t.id,t.logical_id,t.visible_number,t.visible_ref,t.canonical_branch,a.identifier agent,t.status FROM tasks t JOIN agents a ON a.id=t.agent_id WHERE t.issue_id=? ORDER BY t.visible_number",(issue_id,)),
+            "pull_requests":self.repository.query_all("SELECT pr.number,pr.status,t.visible_ref,t.canonical_pr_title FROM pull_requests pr JOIN tasks t ON t.id=pr.task_id WHERE t.issue_id=? ORDER BY t.visible_number",(issue_id,)),
             "authorized_context_messages":self.repository.query_all("""SELECT m.remote_kind,m.created_at,m.body,c.classification
                 FROM authorized_messages m JOIN conversation_message_classifications c ON c.message_id=m.id
                 WHERE m.issue_id=? AND c.classification IN ('INITIAL_CONTEXT','INACTIVE_CONTEXT')
@@ -1075,9 +1123,6 @@ class WorkflowService:
         for task in data["tasks"]:lines += [f"- **{task['id']} — {task['title']}**: {task['description']}"]
         lines += ["","Si confirmas este plan, añade la etiqueta `vibecoder:approve` a esta Issue.","",f"{MARKER}{plan['id']} -->"]
         return "\n".join(lines)
-    def _task_branch(self,issue,logical,plan_revision_id):
-        # Temporary collision-proof suffix; M07.8 owns the final public naming.
-        value=f"vibecoder/issue-{issue}/{logical}-{plan_revision_id[:8]}";return value[:120]
     def _git(self,path,*args):
         result=subprocess.run(("git",*args),cwd=path,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120,check=False,shell=False,env={"PATH":"/usr/bin:/bin","LANG":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"})
         if result.returncode:raise OperationError("operación Git local fallida")

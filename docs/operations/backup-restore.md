@@ -54,3 +54,9 @@ impedimentos y evidencia. Restaurar SQLite no demuestra que usuarios, systemd o
 directorios correspondan al snapshot: la pausa administrativa impide limpieza
 destructiva hasta reconciliar el entorno restaurado. Un tombstone RETIRED no
 reaprovisiona automáticamente un worker.
+
+Desde esquema v9 se conservan también `issue_task_counters`, números visibles,
+ramas y títulos canónicos. Restore mantiene su barrera activa: antes de crear
+tareas nuevas deben reconciliarse ramas/PRs que pudieran haberse publicado tras
+el snapshot. Un backup antiguo no demuestra que sus números siguientes estén
+libres y SQLite no recupera efectos externos posteriores perdidos.

@@ -251,6 +251,13 @@ aporta capacidad. No existe retirada forzada. La autenticación local se elimina
 al completar; una revocación remota debe realizarse separadamente en el
 proveedor cuando sea necesaria.
 
+Después de aprobar un plan, las tareas aparecen como `issue25-t1`,
+`issue25-t2`, etc. Planes posteriores de la misma Issue continúan la secuencia.
+Sus ramas tienen forma `vibecoder/issue25-p1-t1` y los PR
+`issue25-t1: Descripción aprobada`. Para reintentar se puede usar la referencia
+completa, por ejemplo `vibecoder task retry issue25-t1`; el UUID interno sigue
+disponible en `workflow status --json`.
+
 ## 8. Crear el repositorio de ejemplo
 
 En GitHub, cree `vibecoder-tutorial`, público o privado, dentro del alcance del

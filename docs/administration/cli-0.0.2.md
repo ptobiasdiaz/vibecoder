@@ -60,5 +60,12 @@ automáticamente. `worker list --long` y `worker status` presentan este estado
 sin secretos. No existen `--force` ni cancelación de retirada. Nombre y UUID de
 un worker RETIRED quedan reservados como identidad histórica.
 
+M07.8 añade identidades humanas permanentes a las consultas existentes. Por
+ejemplo, `workflow status`, `agent show`, `attempt list` y `task retry` muestran
+`issue25-t4`, su UUID, plan `pN`, rama canónica y PR. `task retry issue25-t4`
+es válido; `t4` aislado no se acepta como referencia global. JSON conserva los
+UUID y agrega `visible_number`, `visible_ref`, `canonical_branch` y
+`canonical_pr_title`. Ninguna consulta reserva números ni llama a GitHub.
+
 El historial es privado incluso después de la redacción. Requiere acceso al
 socket administrativo y nunca accede a GitHub, `CODEX_HOME` ni consume cuota.

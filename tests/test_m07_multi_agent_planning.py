@@ -50,6 +50,10 @@ class MultiAgentPlanningTests(unittest.TestCase):
         catalog,cdigest=self.plans.catalog("project")
         with self.repo.transaction():
             self.repo.execute("INSERT INTO plan_revisions VALUES(?,?,?,?,?,?,?,?,?,?)",(pid,"issue",1,"PROPOSED",digest,encoded,2,cdigest,canonical_json(catalog),NOW))
+            cycle=self.repo.query_one("SELECT id FROM plan_cycles WHERE issue_id='issue' AND state='PROPOSED'")
+            if not cycle:
+                cycle_id=str(uuid.uuid4());self.repo.execute("INSERT INTO plan_cycles VALUES(?, 'issue', 1, 'PROPOSED', NULL, ?, ?)",(cycle_id,NOW,NOW));cycle={"id":cycle_id}
+            self.repo.execute("INSERT INTO plan_revision_cycles VALUES(?,?,1,'ELIGIBLE')",(pid,cycle["id"]))
             for ordinal,op in enumerate(validated.operations):
                 self.repo.execute("INSERT INTO plan_agent_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),pid,ordinal,op.operation,op.identifier,op.expected_revision,canonical_json(op.payload),op.justification,"PROPOSED",None,None))
         return pid,digest

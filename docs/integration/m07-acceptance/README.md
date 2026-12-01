@@ -27,6 +27,16 @@ del protocolo elevan la suite a 261 pruebas. Siguiente acción segura: instalar
 `acceptance2`, reiniciar, reconciliar la operación sin reintento ciego y luego
 reanudar AC-06 con un evento humano nuevo si procede.
 
+`acceptance2` se instaló con SHA-256
+`16799e9e6b88f68755981074e905d9b31d3843db6e5b5bff08268d79d2580438`.
+El comentario de `IH-04` fue ingerido una sola vez, pero reveló `M079-D04`: el
+lease `UNKNOWN` anterior seguía bloqueando main y el fallo local previo al
+proveedor dejó la solicitud nueva en `RUNNING`. No se creó una segunda ejecución
+del proveedor. La corrección incorpora reconciliación explícita de “sin efecto”
+y recuperación de solicitudes pre-ejecución; la suite resultante contiene 263
+pruebas. La instalación de `acceptance3` y la reconciliación administrativa son
+el siguiente punto seguro.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,

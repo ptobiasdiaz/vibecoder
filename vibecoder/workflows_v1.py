@@ -835,6 +835,22 @@ class WorkflowService:
                             now=utc_now();self.repository.execute("INSERT INTO pull_requests VALUES(?,?,?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),task["id"],int(remote["id"]),int(remote["number"]),task["branch_name"],task["base_branch"],task["result_sha"],"OPEN",None,now,now))
         return {"confirmed":confirmed}
 
+    def reconcile_incomplete_conversations(self) -> dict[str,int]:
+        """Requeue conversations whose failed local job never created a provider attempt."""
+        changed=requeued=0
+        rows=self.repository.query_all("""SELECT q.id,q.project_id,q.kind,q.attempt_count FROM conversation_requests q
+            WHERE q.state='RUNNING' AND EXISTS(SELECT 1 FROM scheduled_jobs j WHERE j.source_id=q.id
+                AND j.kind IN ('INTERPRET_MESSAGE','RESPOND_DELEGATION') AND j.state='FAILED')
+            AND NOT EXISTS(SELECT 1 FROM provider_executions e WHERE e.idempotency_key=
+                'conversation:'||q.id||':'||CASE WHEN q.kind='INTERPRET' THEN 'interpret' ELSE 'specialist' END||':attempt:'||q.attempt_count)""")
+        for row in rows:
+            kind="INTERPRET_MESSAGE" if row["kind"]=="INTERPRET" else "RESPOND_DELEGATION"
+            now=utc_now();self.repository.execute("UPDATE conversation_requests SET state='PENDING',error_category='LOCAL_PREEXECUTION_FAILURE',updated_at=? WHERE id=? AND state='RUNNING'",(now,row["id"]))
+            self._schedule(str(row["project_id"]),kind,"conversation_request",str(row["id"]),
+                f"conversation-recovery:{row['id']}:{row['attempt_count']}:{uuid.uuid4()}",30)
+            changed+=1;requeued+=1
+        return {"changed":changed,"requeued":requeued}
+
     def reconcile_incomplete_tasks(self) -> dict[str, int]:
         """Repair only locally provable task/job terminal-state mismatches."""
         changed=blocked=0

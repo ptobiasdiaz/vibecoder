@@ -38,6 +38,23 @@ class MaintenanceService:
         now=utc_now();self.repository.execute("UPDATE recovery_barriers SET status='CLEARED',cleared_at=?,cleared_by=? WHERE id=?",(now,actor,barrier_id));self._audit(actor,"maintenance.clear-barrier",barrier_id)
         return {"changed":True,"id":barrier_id,"status":"CLEARED"}
 
+    def reconcile_no_effect(self, execution_id: str, actor: str) -> dict[str,Any]:
+        """Record an administrator-confirmed UNKNOWN execution with no provider effect."""
+        execution=self.repository.query_one("SELECT * FROM provider_executions WHERE id=?",(execution_id,))
+        if not execution:raise NotFoundError("ejecución no encontrada")
+        if execution["outcome"]!="UNKNOWN":return {"changed":False,"execution_id":execution_id,"outcome":execution["outcome"]}
+        if execution.get("provider_reference"):raise ConflictError("la ejecución tiene referencia de proveedor y requiere reconciliación remota")
+        lease=self.repository.query_one("SELECT * FROM agent_execution_leases WHERE provider_execution_id=?",(execution_id,))
+        if not lease or lease["status"]!="UNKNOWN":raise ConflictError("la ejecución no posee un lease UNKNOWN reconciliable")
+        now=utc_now();evidence={"kind":"ADMIN_CONFIRMED_NO_PROVIDER_EFFECT","actor":actor,"confirmed_at":now}
+        with self.repository.transaction():
+            self.repository.execute("UPDATE provider_executions SET outcome='FAILED',error_category='RECONCILED_NO_EFFECT',reconciliation_json=?,updated_at=? WHERE id=? AND outcome='UNKNOWN'",
+                (json.dumps(evidence,sort_keys=True),now,execution_id))
+            self.repository.execute("UPDATE agent_execution_leases SET status='RELEASED',released_at=?,release_reason=? WHERE id=? AND status='UNKNOWN'",
+                (now,f"RECONCILED_NO_EFFECT:{actor}",lease["id"]))
+            self._audit(actor,"maintenance.reconcile-no-effect",execution_id)
+        return {"changed":True,"execution_id":execution_id,"lease_id":lease["id"],"outcome":"FAILED"}
+
     def create_backup(self, actor: str) -> dict[str,Any]:
         self._require_quiescent();self._secure_root();bid=f"backup-{utc_now().replace(':','').replace('+','_')}-{uuid.uuid4().hex[:8]}";final=self.backup_root/bid
         journal=self._journal("BACKUP","STAGING");stage=Path(tempfile.mkdtemp(prefix=".backup-",dir=self.backup_root));os.chmod(stage,0o700)

@@ -316,6 +316,7 @@ def _generic_request(command: str, values: list[str]) -> tuple[str, dict[str, An
     if command == "job" and values == ["list"]: return "job.list", {}
     if command == "maintenance" and values in (["status"],["check"],["reconcile"]): return f"maintenance.{values[0]}", {}
     if command == "maintenance" and len(values)==2 and values[0]=="clear-barrier": return "maintenance.clear-barrier", {"barrier":values[1]}
+    if command == "maintenance" and len(values)==2 and values[0]=="reconcile-no-effect": return "maintenance.reconcile-no-effect", {"execution":values[1]}
     if command == "backup" and values in (["create"],["list"]): return f"backup.{values[0]}", {}
     if command == "backup" and len(values)==2 and values[0] in {"verify","restore"}: return f"backup.{values[0]}", {"backup":values[1]}
     if command == "plan" and len(values)==3 and values[0]=="retry":

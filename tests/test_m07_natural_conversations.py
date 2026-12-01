@@ -135,6 +135,15 @@ class NaturalConversationTests(unittest.TestCase):
             if self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"]=="COMPLETED":break
         self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"COMPLETED");self.assertTrue(self.api.posted)
 
+    def test_reconcile_requeues_local_preexecution_conversation_failure(self):
+        request=self.ingest();self.repo.execute("UPDATE conversation_requests SET state='RUNNING',attempt_count=1 WHERE id=?",(request,))
+        self.service._schedule("project","INTERPRET_MESSAGE","conversation_request",request,"failed-interpret",30)
+        self.repo.execute("UPDATE scheduled_jobs SET state='FAILED' WHERE source_id=? AND kind='INTERPRET_MESSAGE'",(request,))
+        result=self.service.reconcile_incomplete_conversations()
+        self.assertEqual(result,{"changed":1,"requeued":1})
+        self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"PENDING")
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM scheduled_jobs WHERE source_id=? AND state='PENDING'",(request,))["n"],1)
+
     def test_ambiguous_publication_reconciles_without_second_inference(self):
         request=self.ingest();self.workers.push({"version":1,"intent":"ANSWER","response":"Durable answer"});self.service.interpret_message(request);original=self.api.post_comment
         def ambiguous(*args):

@@ -81,7 +81,8 @@ class ControlService:
         self.MUTATING_OPERATIONS = self.MUTATING_OPERATIONS | frozenset(
             {"worker.add", "worker.remove", "worker.set-policy", "worker.enable", "worker.disable", "worker.login", "worker.login-status", "worker.login-cancel", "worker.logout", "worker.verify",
              "approval.approve", "approval.deny", "workflow.poll", "maintenance.reconcile",
-             "plan.retry", "task.retry", "maintenance.clear-barrier", "backup.create", "backup.restore"})
+             "plan.retry", "task.retry", "maintenance.clear-barrier", "maintenance.reconcile-no-effect",
+             "backup.create", "backup.restore"})
         self._ensure_installation()
 
     def _ensure_installation(self) -> None:
@@ -144,6 +145,8 @@ class ControlService:
             if set(arguments) != {"backup"} or not isinstance(arguments.get("backup"), str): raise ValueError(f"{operation} requiere backup")
         elif operation == "maintenance.clear-barrier":
             if set(arguments) != {"barrier"} or not isinstance(arguments.get("barrier"), str): raise ValueError("maintenance.clear-barrier requiere barrier")
+        elif operation == "maintenance.reconcile-no-effect":
+            if set(arguments) != {"execution"} or not isinstance(arguments.get("execution"), str): raise ValueError("maintenance.reconcile-no-effect requiere execution")
         elif arguments:
             raise ValueError(f"{operation} no acepta argumentos")
         if operation in self.MUTATING_OPERATIONS and not self.authorizer.is_administrator(peer):
@@ -286,6 +289,7 @@ class ControlService:
             if operation == "maintenance.status":return self.maintenance.status()
             if operation == "maintenance.check":return self.maintenance.check()
             if operation == "maintenance.clear-barrier":return self.maintenance.clear_barrier(str(arguments["barrier"]),peer.actor)
+            if operation == "maintenance.reconcile-no-effect":return self.maintenance.reconcile_no_effect(str(arguments["execution"]),peer.actor)
             return self.scheduler.reconcile(peer.actor) if self.scheduler else {"changed":0}
         if operation.startswith("backup."):
             if self.maintenance is None:raise ValueError("mantenimiento no disponible")

@@ -61,6 +61,21 @@ class HybridSessionTests(unittest.TestCase):
         self.leases.reconcile(lease["id"], safe=True, actor="test")
         self.assertEqual(self.leases.acquire(self.main.id, operation_type="TASK", operation_key="other")["generation"], 2)
 
+    def test_admin_reconciliation_records_confirmed_no_provider_effect(self):
+        lease=self.lease();session="session-unknown";execution="execution-unknown"
+        self.repo.execute("INSERT INTO provider_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (session,self.project,self.main.id,"worker-a",None,"CONVERSATION","context",None,"ACTIVE","{}",NOW,NOW))
+        self.repo.execute("INSERT INTO provider_executions VALUES(?,?,?,?,'FINISHED','UNKNOWN',NULL,'TRANSPORT','{}','{}',?,?)",
+            (execution,session,"worker-a","unknown-key",NOW,NOW))
+        self.leases.bind_execution(lease["id"],lease["lease_token"],lease["generation"],execution)
+        self.leases.finish(lease["id"],lease["lease_token"],lease["generation"],outcome="UNKNOWN",reason="transport")
+        result=MaintenanceService(self.repo,self.root).reconcile_no_effect(execution,"admin")
+        self.assertTrue(result["changed"]);self.assertEqual(self.leases.get(lease["id"])["status"],"RELEASED")
+        row=self.repo.query_one("SELECT outcome,error_category,reconciliation_json FROM provider_executions WHERE id=?",(execution,))
+        self.assertEqual((row["outcome"],row["error_category"]),("FAILED","RECONCILED_NO_EFFECT"))
+        self.assertEqual(json.loads(row["reconciliation_json"])["kind"],"ADMIN_CONFIRMED_NO_PROVIDER_EFFECT")
+        self.assertEqual(self.leases.acquire(self.main.id,operation_type="CONVERSATION",operation_key="after")["generation"],2)
+
     def test_archived_agent_and_archival_race_are_blocked(self):
         agent = specialist(self.agents, self.project); lease = self.leases.acquire(agent.id, operation_type="TASK", operation_key="x")
         with self.assertRaises(ConflictError): self.agents.archive(agent.id, provenance={"actor":"test"})

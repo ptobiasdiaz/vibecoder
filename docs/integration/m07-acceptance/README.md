@@ -53,6 +53,17 @@ no se repetirá hasta registrar esa evidencia. La corrección adopta WAL, amplí
 el `busy_timeout` a 30 segundos y evita que un sondeo GitHub diferible derribe
 el proceso principal.
 
+`acceptance6` quedó instalado con SHA-256
+`faa8f0aca89c1cf4f0ce9e040ae23c655d501e8825e4f24a7072d5de1db6c943`.
+La recuperación conservadora rechazó la activación inicial obsoleta, procesó
+únicamente el comentario humano más reciente y publicó una sola respuesta de
+main en la Issue #5. La ejecución live fue `SUCCEEDED`, con lease y fencing
+persistentes, y el polling repetido no duplicó la publicación. Esta evidencia
+reveló `M079-D08`: el contexto se reconstruía desde el checkout verificado pero
+la sesión recibía `workspace_id` nulo. La corrección liga el workspace
+`PROJECT` a las sesiones conversacionales y evita reanudar handles asociados a
+otro workspace; su regresión eleva la suite a 265 pruebas.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,
@@ -65,7 +76,7 @@ turnos. La estimación se revisará si aparecen retries del proveedor.
 | Escenario | Estado | Evidencia prevista |
 | --- | --- | --- |
 | AC-01–AC-05 | PASS | LIVE / INSPECTION |
-| AC-06 | FAIL (M079-D03 corregido, repetición pendiente) | LIVE |
+| AC-06 | RUNNING (respuesta natural e idempotencia demostradas; repetir inspección del repositorio con D08 corregido) | LIVE |
 | AC-07–AC-16 | PENDING | LIVE |
 | AC-17–AC-19 | PENDING | LIVE / LIVE_WITH_FAULT_INJECTION |
 | AC-20–AC-25 | PENDING | LIVE |

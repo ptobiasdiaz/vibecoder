@@ -51,6 +51,27 @@ class PluginWorkerTests(unittest.TestCase):
             ("p", "p", "r", "main", "a" * 40, "ENABLED", NOW, NOW))
         return AgentService(self.db).create_main("p", actor="test", correlation_id="worker-fixture")
 
+    def test_agent_execution_binds_registered_project_workspace_when_omitted(self):
+        worker = self.add(); agent = self.seed_project_agent()
+        workspace = self.root / "project-workspace"; workspace.mkdir()
+        (workspace / "AGENTS.md").write_text("project instructions\n", encoding="utf-8")
+        self.db.execute("INSERT INTO workspaces VALUES(?,?,?,?,?,?,?,?,?)",
+            ("project-workspace", "p", "PROJECT", str(workspace), "main", "a" * 40,
+             "READY", NOW, NOW))
+        execution = self.workers.execute_agent(agent_id=agent.id, project_id="p",
+            purpose="CONVERSATION", idempotency_key="conversation-with-workspace",
+            instructions="Inspect the repository", execution_policy="read-only")
+        session = self.db.query_one("SELECT workspace_id FROM provider_sessions WHERE id=?",
+                                    (execution["session_id"],))
+        self.assertEqual(session["workspace_id"], "project-workspace")
+        with self.assertRaises(ConflictError):
+            self.workers.execute_agent(agent_id=agent.id, project_id="p",
+                purpose="CONVERSATION", idempotency_key="foreign-workspace",
+                instructions="Do not escape", workspace_id="missing")
+        rejected = self.db.query_one(
+            "SELECT status FROM agent_execution_leases ORDER BY generation DESC LIMIT 1")
+        self.assertEqual(rejected["status"], "RELEASED")
+
     def test_declarative_discovery_does_not_import_runtime_and_codex_pending(self):
         listed = self.plugins.list()
         self.assertEqual({x["id"] for x in listed}, {"fake", "codex"})

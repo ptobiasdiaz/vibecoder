@@ -421,11 +421,20 @@ class WorkerService:
             leases.finish(str(lease["id"]), token, generation, outcome="FAILED",
                           reason="WORKER_SELECTION_FAILED")
             raise
-        workspace = self.repository.query_one("SELECT path,base_sha FROM workspaces WHERE id=?", (workspace_id,)) if workspace_id else None
-        if workspace is None:
-            workspace = self.repository.query_one(
-                "SELECT path,base_sha FROM workspaces WHERE project_id=? AND purpose='PROJECT'", (project_id,))
         try:
+            if workspace_id:
+                workspace = self.repository.query_one(
+                    "SELECT id,path,base_sha FROM workspaces WHERE id=? AND project_id=?",
+                    (workspace_id, project_id))
+                if workspace is None:
+                    raise ConflictError("workspace no pertenece al proyecto de la ejecución")
+            else:
+                workspace = self.repository.query_one(
+                    "SELECT id,path,base_sha FROM workspaces WHERE project_id=? AND purpose='PROJECT'", (project_id,))
+            # A caller may omit the workspace for read-only conversation and
+            # planning operations.  The registered project's verified checkout
+            # is then bound to the provider session as well as reconstruction.
+            effective_workspace_id = str(workspace["id"]) if workspace else None
             agent = AgentService(self.repository).get(agent_id)
             if execution_policy not in {"worker-default","read-only"}:
                 raise ValidationError("política de ejecución no soportada")
@@ -458,7 +467,9 @@ class WorkerService:
             if handle:
                 session = self.repository.query_one("""SELECT * FROM provider_sessions
                     WHERE agent_id=? AND worker_id=? AND provider_reference=? AND status='ACTIVE'
-                    ORDER BY created_at DESC LIMIT 1""", (agent_id, worker.id, handle["native_reference"]))
+                      AND workspace_id IS ?
+                    ORDER BY created_at DESC LIMIT 1""",
+                    (agent_id, worker.id, handle["native_reference"], effective_workspace_id))
                 if not session:
                     NativeSessionService(self.repository).invalidate(str(handle["id"]), reason="SESSION_RECORD_MISSING")
                     handle = None
@@ -483,7 +494,7 @@ class WorkerService:
                     git_references={"base_sha": workspace.get("base_sha")})
                 instructions = str(manifest["context"]) + "\n\nCURRENT_OPERATION\n" + instructions
                 session = self.create_session(project_id, agent_id, purpose,
-                    str(manifest["context_digest"]), worker.id, workspace_id,
+                    str(manifest["context_digest"]), worker.id, effective_workspace_id,
                     approval_policy=effective_policy)
             decision = ContinuityService(self.repository).decide(
                 lease_id=str(lease["id"]), token=token, generation=generation,

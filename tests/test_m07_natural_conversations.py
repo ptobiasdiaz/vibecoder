@@ -121,6 +121,9 @@ class NaturalConversationTests(unittest.TestCase):
         request=self.ingest();self.workers.push({"version":1,"intent":"APPROVE"})
         with self.assertRaises(ValidationError):self.service.interpret_message(request)
         self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"FAILED");self.assertEqual(self.repo.query_one("SELECT count(*) n FROM approvals")["n"],0)
+        self.repo.execute("UPDATE scheduled_jobs SET state='FAILED' WHERE source_id=?",(request,))
+        result=self.service.reconcile_incomplete_conversations();self.assertEqual(result,{"changed":1,"requeued":1})
+        self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"PENDING")
 
     def test_invalid_derived_plan_rolls_back_and_marks_request_failed(self):
         request=self.ingest();self.workers.push({"version":1,"intent":"PLAN","plan":{"version":2,"objective":"Invalid"}})

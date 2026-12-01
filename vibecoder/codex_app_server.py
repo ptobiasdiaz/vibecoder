@@ -166,7 +166,7 @@ class CodexAppServer:
             "input": [{"type": "text", "text": instructions}]})
         turn = started.get("turn") if isinstance(started, dict) else None
         turn_id = turn.get("id") if isinstance(turn, dict) and isinstance(turn.get("id"), str) else None
-        deadline, chunks, observed, response_size = time.monotonic() + self.timeout, [], [], 0
+        deadline, messages, message_order, observed, response_size = time.monotonic() + self.timeout, {}, [], [], 0
         while True:
             event = self._read(deadline); method = event.get("method"); params = event.get("params", {})
             if method == "item/agentMessage/delta" and isinstance(params, dict):
@@ -175,7 +175,10 @@ class CodexAppServer:
                     response_size += len(delta.encode("utf-8"))
                     if response_size > 1024 * 1024:
                         raise CodexProtocolError("respuesta incremental excede el límite seguro")
-                    chunks.append(delta)
+                    item_id = str(params.get("itemId") or "__legacy__")
+                    if item_id not in messages:
+                        messages[item_id]=[];message_order.append(item_id)
+                    messages[item_id].append(delta)
             elif isinstance(method, str):
                 observed.append(_neutral_event(method, params))
             if method != "turn/completed" or not isinstance(params, dict): continue
@@ -185,8 +188,10 @@ class CodexAppServer:
             status = completed.get("status")
             if not isinstance(status, str): raise CodexProtocolError("turn/completed sin estado")
             error = completed.get("error") if isinstance(completed.get("error"), dict) else None
-            text = "".join(chunks)
-            if text: observed.append({"type":"RESPONSE","payload":{"text":text},"provider_event_type":"item/agentMessage/delta"})
+            completed_messages=["".join(messages[item_id]) for item_id in message_order if messages[item_id]]
+            text = completed_messages[-1] if completed_messages else ""
+            for value in completed_messages:
+                observed.append({"type":"RESPONSE","payload":{"text":value},"provider_event_type":"item/agentMessage/delta"})
             return CodexTurnResult(thread_id, completed_id, status, text, error, tuple(observed))
 
 

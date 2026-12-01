@@ -849,6 +849,18 @@ class WorkflowService:
             self._schedule(str(row["project_id"]),kind,"conversation_request",str(row["id"]),
                 f"conversation-recovery:{row['id']}:{row['attempt_count']}:{uuid.uuid4()}",30)
             changed+=1;requeued+=1
+        retryable=self.repository.query_all("""SELECT q.id,q.project_id,q.kind,q.attempt_count FROM conversation_requests q
+            WHERE q.state='FAILED' AND q.error_category='INVALID_STRUCTURED_RESULT'
+            AND NOT EXISTS(SELECT 1 FROM scheduled_jobs j WHERE j.source_id=q.id AND j.state IN ('PENDING','RUNNING'))
+            AND EXISTS(SELECT 1 FROM provider_executions e WHERE e.idempotency_key=
+                'conversation:'||q.id||':'||CASE WHEN q.kind='INTERPRET' THEN 'interpret' ELSE 'specialist' END||':attempt:'||q.attempt_count
+                AND e.outcome='SUCCEEDED')""")
+        for row in retryable:
+            kind="INTERPRET_MESSAGE" if row["kind"]=="INTERPRET" else "RESPOND_DELEGATION"
+            now=utc_now();self.repository.execute("UPDATE conversation_requests SET state='PENDING',error_category='STRUCTURED_RESULT_RETRY',updated_at=? WHERE id=? AND state='FAILED'",(now,row["id"]))
+            self._schedule(str(row["project_id"]),kind,"conversation_request",str(row["id"]),
+                f"conversation-contract-recovery:{row['id']}:{row['attempt_count']}:{uuid.uuid4()}",30)
+            changed+=1;requeued+=1
         return {"changed":changed,"requeued":requeued}
 
     def reconcile_incomplete_tasks(self) -> dict[str, int]:

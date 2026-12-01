@@ -49,7 +49,9 @@ if sys.argv[1:] == ["app-server", "--listen", "stdio://"]:
         elif method == "thread/resume": print(json.dumps({"id":value["id"],"result":{"thread":{"id":value["params"]["threadId"]}}}),flush=True)
         elif method == "turn/start":
             print(json.dumps({"id":value["id"],"result":{"turn":{"id":"turn-fixture"}}}),flush=True)
-            print(json.dumps({"method":"item/agentMessage/delta","params":{"delta":"done"}}),flush=True)
+            print(json.dumps({"method":"item/agentMessage/delta","params":{"itemId":"progress","delta":"working"}}),flush=True)
+            print(json.dumps({"method":"item/agentMessage/delta","params":{"itemId":"final","delta":"do"}}),flush=True)
+            print(json.dumps({"method":"item/agentMessage/delta","params":{"itemId":"final","delta":"ne"}}),flush=True)
             print(json.dumps({"method":"turn/completed","params":{"turn":{"id":"turn-fixture","status":"completed"}}}),flush=True)
     raise SystemExit(0)
 raise SystemExit(2)
@@ -145,7 +147,9 @@ class CodexPluginTests(unittest.TestCase):
             self.assertEqual((turn.thread_id, turn.turn_id, turn.status, turn.text),
                              ("thread-fixture", "turn-fixture", "completed", "done"))
             self.assertEqual([event["type"] for event in turn.events],
-                             ["TURN_FINISHED", "RESPONSE"])
+                             ["TURN_FINISHED", "RESPONSE", "RESPONSE"])
+            self.assertEqual([event["payload"]["text"] for event in turn.events if event["type"]=="RESPONSE"],
+                             ["working", "done"])
             server.resume_thread(turn.thread_id)
 
     def test_runtime_probe_login_execute_and_logout(self):

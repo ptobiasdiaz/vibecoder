@@ -37,6 +37,15 @@ y recuperación de solicitudes pre-ejecución; la suite resultante contiene 263
 pruebas. La instalación de `acceptance3` y la reconciliación administrativa son
 el siguiente punto seguro.
 
+`acceptance3` se instaló con SHA-256
+`c5986b42d9e4529602e347c9eb7fc9bb5114f376655d4446c102c1871fef1737` y
+reconcilió correctamente el lease y la solicitud pre-ejecución. El turno real
+posterior reveló `M079-D05`: dos mensajes de agente se concatenaban, aunque el
+último era un JSON v1 válido. No hubo publicación externa. La regresión usa dos
+`itemId` y exige que el resultado sea exclusivamente el mensaje final; una
+reconciliación explícita reutilizará el comentario ya autorizado después de
+instalar `acceptance4`.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,

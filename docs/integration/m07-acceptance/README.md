@@ -110,6 +110,10 @@ respondió directamente a un seguimiento que debía volver a `puntuacion`
 contrato de interpretación conserva ahora el destinatario especialista para
 seguimientos semánticos aunque el usuario no repita su nombre; main continúa
 siendo el único intérprete inicial y no se introducen heurísticas regex.
+`acceptance12` quedó instalado con SHA-256
+`a0c09290df323239d6ae6cf5ec048521730b851dc6f7467deea946873b1cd38e`;
+el daemon está activo, GitHub ONLINE, SQLite v9 íntegro y no hay barreras de
+recuperación.
 
 ## Estimación de inferencia
 

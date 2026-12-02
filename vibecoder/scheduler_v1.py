@@ -99,10 +99,11 @@ class PersistentScheduler:
         self._finish(job,"COMPLETED",None)
         if job["kind"]=="POLL_PROJECT":
             # Recurring polling is a new job, never mutation of a completed one.
-            next_at=(datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat()
-            key=f"poll-project:{job['project_id']}:{next_at}"
-            now=utc_now();self.repository.execute("INSERT INTO scheduled_jobs VALUES(?,?,?,?,?,'PENDING',0,?,0,?,?,?)",
-                (str(uuid.uuid4()),job["project_id"],"POLL_PROJECT","project",job["project_id"],next_at,key,now,now))
+            if not self.repository.query_one("SELECT 1 FROM scheduled_jobs WHERE kind='POLL_PROJECT' AND source_id=? AND state IN ('PENDING','RUNNING')",(job["source_id"],)):
+                next_at=(datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat()
+                key=f"poll-project:{job['project_id']}:{next_at}"
+                now=utc_now();self.repository.execute("INSERT INTO scheduled_jobs VALUES(?,?,?,?,?,'PENDING',0,?,0,?,?,?)",
+                    (str(uuid.uuid4()),job["project_id"],"POLL_PROJECT","project",job["project_id"],next_at,key,now,now))
         return {"job_id":job["id"],"state":"COMPLETED","result":result}
 
     def status(self) -> dict[str, Any]:
@@ -124,7 +125,12 @@ class PersistentScheduler:
     def _claim(self):
         now=utc_now(); expires=(datetime.now(timezone.utc)+timedelta(seconds=self.lease_seconds)).isoformat(); token=str(uuid.uuid4())
         with self.repository.transaction():
-            row=self.repository.query_one("SELECT * FROM scheduled_jobs WHERE state='PENDING' AND eligible_at<=? ORDER BY priority DESC,created_at,id LIMIT 1",(now,))
+            row=self.repository.query_one("""SELECT j.* FROM scheduled_jobs j
+                WHERE j.state='PENDING' AND j.eligible_at<=?
+                AND (j.kind<>'POLL_PROJECT' OR NOT EXISTS(
+                    SELECT 1 FROM scheduled_jobs active WHERE active.kind='POLL_PROJECT'
+                    AND active.source_id=j.source_id AND active.state='RUNNING'))
+                ORDER BY j.priority DESC,j.created_at,j.id LIMIT 1""",(now,))
             if not row:return None
             self.repository.execute("UPDATE scheduled_jobs SET state='RUNNING',attempts=attempts+1,updated_at=? WHERE id=?",(now,row["id"]))
             self.repository.execute("INSERT INTO job_leases VALUES(?,?,?,?,?,?)",(row["id"],self.runner_id,token,now,now,expires))

@@ -284,6 +284,23 @@ class M06WorkflowTests(unittest.TestCase):
         [thread.start() for thread in threads];[thread.join(timeout=5) for thread in threads]
         self.assertEqual(set(started),{"task-1","task-2"})
         self.assertEqual([result["state"] for result in results].count("COMPLETED"),2)
+
+    def test_independent_scheduler_runners_serialize_polling_per_project(self):
+        now="2026-01-01T00:00:00+00:00"
+        for index in (1,2):
+            self.repo.execute("INSERT INTO scheduled_jobs VALUES(?, 'project','POLL_PROJECT','project','project','PENDING',0,?,0,?,?,?)",
+                (f"poll-{index}",now,f"poll-key-{index}",now,now))
+        second_repo=SQLiteRepository(self.repo.path)
+        try:
+            first=PersistentScheduler(self.repo,self.service,runner_id="poll-runner-1")._claim()
+            second=PersistentScheduler(second_repo,self.service,runner_id="poll-runner-2")._claim()
+        finally:
+            second_repo.close()
+        self.assertIsNotNone(first)
+        self.assertEqual(first["kind"],"POLL_PROJECT")
+        self.assertIsNone(second)
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM scheduled_jobs WHERE kind='POLL_PROJECT' AND state='RUNNING'")["n"],1)
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM scheduled_jobs WHERE kind='POLL_PROJECT' AND state='PENDING'")["n"],1)
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])

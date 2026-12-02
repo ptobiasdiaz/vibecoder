@@ -95,6 +95,15 @@ administrativa después de ambas, dejando t3 pendiente, y se corrigió el daemon
 con dos runners y reserva transaccional de capacidad. La suite contiene 268
 pruebas.
 
+`acceptance10` se instaló con SHA-256
+`dbda1c8fc1cd103bdcf5ff531637630a72404ff9232d19265db8a0228175e268`.
+`issue5-t3` terminó y publicó el PR #8. `IH-10` se interpretó y delegó de forma
+durable a `puntuacion`, sin crear tareas ni publicaciones Git. La observación
+del scheduler reveló `M079-D13`: dos pollings históricos de la misma Issue
+podían ocupar simultáneamente los dos runners. La corrección serializa polling
+por proyecto sin volver a reducir el paralelismo entre agentes; la suite
+contiene 269 pruebas.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,

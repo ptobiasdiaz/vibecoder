@@ -104,6 +104,13 @@ podían ocupar simultáneamente los dos runners. La corrección serializa pollin
 por proyecto sin volver a reducir el paralelismo entre agentes; la suite
 contiene 269 pruebas.
 
+`IH-11` confirmó que el contexto previo era visible para main, pero este
+respondió directamente a un seguimiento que debía volver a `puntuacion`
+(`M079-D14`). No fue un error meramente visual: no se creó delegación. El
+contrato de interpretación conserva ahora el destinatario especialista para
+seguimientos semánticos aunque el usuario no repita su nombre; main continúa
+siendo el único intérprete inicial y no se introducen heurísticas regex.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,

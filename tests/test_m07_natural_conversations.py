@@ -83,6 +83,8 @@ class NaturalConversationTests(unittest.TestCase):
         self.api.comments_data.append({"id":207,"user":{"id":7},"body":"And what is the memory impact?","created_at":NOW});self.service.poll("project");follow=self.repo.query_one("SELECT q.id FROM conversation_requests q JOIN authorized_messages m ON m.id=q.message_id WHERE m.remote_id='207'")["id"]
         self.workers.push({"version":1,"intent":"DELEGATE","agent":"graphics","question":"Quantify the memory impact.","reason":"Follow-up to the visible graphics response"});self.service.interpret_message(follow)
         self.assertIn("Indexed buffers reduce memory.",self.workers.calls[-1]["instructions"]);self.assertEqual(self.workers.calls[-1]["agent_id"],self.main.id)
+        self.assertIn("Conserva el destinatario conversacional",self.workers.calls[-1]["instructions"])
+        self.assertIn("no debe contestar en nombre del especialista",self.workers.calls[-1]["instructions"])
         second=self.repo.query_one("SELECT delegated_request_id FROM conversation_delegations WHERE source_request_id=?",(follow,))["delegated_request_id"];self.workers.push({"response":"It uses one byte per indexed pixel."});self.service.respond_delegation(second)
         self.assertEqual(self.workers.calls[-1]["agent_id"],graphics.id)
 

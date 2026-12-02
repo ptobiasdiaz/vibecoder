@@ -88,6 +88,18 @@ class HybridSessionTests(unittest.TestCase):
         one = self.lease(); two = self.leases.acquire(other.id, operation_type="TASK", operation_key="other")
         self.assertNotEqual(one["agent_id"], two["agent_id"])
 
+    def test_worker_capacity_is_reserved_atomically_by_lease_assignment(self):
+        self.repo.execute("UPDATE workers SET concurrency_limit=1,active_executions=0 WHERE id='worker-a'")
+        first=self.lease("worker-a");other=specialist(self.agents,self.project)
+        second=self.leases.acquire(other.id,operation_type="TASK",operation_key="other")
+        with self.assertRaises(ConflictError):
+            self.leases.assign(second["id"],second["lease_token"],second["generation"],"worker-a")
+        self.assertEqual(self.repo.query_one("SELECT active_executions FROM workers WHERE id='worker-a'")["active_executions"],1)
+        self.leases.finish(first["id"],first["lease_token"],first["generation"],outcome="FAILED",reason="prelaunch")
+        self.assertEqual(self.repo.query_one("SELECT active_executions FROM workers WHERE id='worker-a'")["active_executions"],0)
+        assigned=self.leases.assign(second["id"],second["lease_token"],second["generation"],"worker-a")
+        self.assertEqual(assigned["worker_id"],"worker-a")
+
     def test_concurrent_acquisition_has_one_winner(self):
         self.repo.close(); barrier = threading.Barrier(2); results=[]
         def contender(key):

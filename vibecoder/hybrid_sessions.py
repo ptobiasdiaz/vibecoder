@@ -126,6 +126,9 @@ class AgentLeaseService:
                 (worker_id, _now(), lease_id, token, generation))
             if changed.rowcount != 1:
                 raise ConflictError("asignación de lease obsoleta")
+            self.repository.execute(
+                "UPDATE workers SET active_executions=active_executions+1,updated_at=? WHERE id=?",
+                (_now(), worker_id))
         return self.get(lease_id)
 
     def bind_execution(self, lease_id: str, token: str, generation: int,
@@ -152,12 +155,16 @@ class AgentLeaseService:
     def finish(self, lease_id: str, token: str, generation: int, *,
                outcome: str, reason: str) -> dict[str, Any]:
         with self.repository.transaction():
-            self._assert(lease_id, token, generation, statuses=("RESERVED", "ACTIVE", "UNKNOWN"))
+            lease = self._assert(lease_id, token, generation, statuses=("RESERVED", "ACTIVE", "UNKNOWN"))
             status = "UNKNOWN" if outcome == "UNKNOWN" else "RELEASED"
             released = None if status == "UNKNOWN" else _now()
             self.repository.execute(
                 "UPDATE agent_execution_leases SET status=?,released_at=?,release_reason=?,heartbeat_at=? WHERE id=?",
                 (status, released, reason, _now(), lease_id))
+            if status == "RELEASED" and lease.get("worker_id") and not lease.get("provider_execution_id"):
+                self.repository.execute(
+                    "UPDATE workers SET active_executions=max(0,active_executions-1),updated_at=? WHERE id=?",
+                    (_now(), lease["worker_id"]))
         return self.get(lease_id)
 
     def reconcile(self, lease_id: str, *, safe: bool, actor: str) -> dict[str, Any]:

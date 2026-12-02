@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 import subprocess
+import threading
 from pathlib import Path
 
 from vibecoder.agent_service import AgentService
@@ -265,6 +266,24 @@ class M06WorkflowTests(unittest.TestCase):
         row=self.repo.query_one("SELECT state,attempts FROM scheduled_jobs WHERE id='expired-poll'")
         self.assertEqual(row,{"state":"COMPLETED","attempts":2})
         self.assertIsNone(self.repo.query_one("SELECT 1 FROM job_leases WHERE job_id='expired-poll'"))
+
+    def test_independent_scheduler_runners_dispatch_jobs_concurrently(self):
+        now="2026-01-01T00:00:00+00:00"
+        for index in (1,2):
+            self.repo.execute("INSERT INTO scheduled_jobs VALUES(?, 'project','EXECUTE_TASK','task',?,'PENDING',20,?,0,?,?,?)",
+                (f"parallel-{index}",f"task-{index}",now,f"parallel-key-{index}",now,now))
+        barrier=threading.Barrier(2);started=[];results=[]
+        class BlockingWorkflow:
+            def execute_task(inner,task_id):
+                started.append(task_id);barrier.wait(timeout=3);return {"task_id":task_id}
+        def run():
+            repo=SQLiteRepository(self.repo.path)
+            try:results.append(PersistentScheduler(repo,BlockingWorkflow()).cycle())
+            finally:repo.close()
+        threads=[threading.Thread(target=run) for _ in range(2)]
+        [thread.start() for thread in threads];[thread.join(timeout=5) for thread in threads]
+        self.assertEqual(set(started),{"task-1","task-2"})
+        self.assertEqual([result["state"] for result in results].count("COMPLETED"),2)
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])

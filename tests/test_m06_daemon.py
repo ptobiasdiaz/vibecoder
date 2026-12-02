@@ -44,6 +44,8 @@ class DaemonTests(unittest.TestCase):
         with patch("vibecoder.daemon.ControlServer", FakeServer), patch("vibecoder.daemon.RuntimeApprovalServer", FakeServer), patch("vibecoder.daemon.os.chown"):
             first = self.daemon(); first.start()
             self.assertEqual(stat.S_IMODE(self.sock.stat().st_mode), 0o660)
+            self.assertEqual(len(first.scheduler_threads),2)
+            self.assertTrue(all(thread.is_alive() for thread in first.scheduler_threads))
             self.assertEqual(first.service.status()["operational_state"], "STANDBY/OFFLINE")
             first.request_stop(); first.close()
             self.assertFalse(self.sock.exists())

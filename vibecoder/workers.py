@@ -415,8 +415,16 @@ class WorkerService:
             attempt_id=context.get("attempt_id"))
         token, generation = str(lease["lease_token"]), int(lease["generation"])
         try:
-            worker = self.select().worker
-            lease = leases.assign(str(lease["id"]), token, generation, worker.id)
+            last_assignment_error = None
+            for _ in range(max(1, len(self.list()))):
+                worker = self.select().worker
+                try:
+                    lease = leases.assign(str(lease["id"]), token, generation, worker.id)
+                    break
+                except ConflictError as exc:
+                    last_assignment_error = exc
+            else:
+                raise last_assignment_error or ConflictError("ningún worker disponible para asignación")
         except Exception:
             leases.finish(str(lease["id"]), token, generation, outcome="FAILED",
                           reason="WORKER_SELECTION_FAILED")
@@ -635,7 +643,8 @@ class WorkerService:
                 reconstruction_manifest_id=context.get("reconstruction_manifest_id"))
             self.repository.execute("INSERT INTO provider_executions VALUES(?,?,?,?,'RUNNING',NULL,NULL,NULL,'{}','{}',?,?)",
                 (execution_id, session_id, item["id"], idempotency_key, now, now))
-            self.repository.execute("UPDATE workers SET active_executions=active_executions+1,updated_at=? WHERE id=?", (now, item["id"]))
+            if not lease_authorization:
+                self.repository.execute("UPDATE workers SET active_executions=active_executions+1,updated_at=? WHERE id=?", (now, item["id"]))
             if lease_authorization:
                 lease_id, lease_token, generation = lease_authorization
                 AgentLeaseService(self.repository).assert_fence(lease_id, lease_token, generation,

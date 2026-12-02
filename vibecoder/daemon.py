@@ -165,7 +165,8 @@ class VibecoderDaemon:
                  worker_provisioner=None, codex_installation=None,
                  worker_python: str = "/usr/bin/python3", worker_helper: str | None = None,
                  runtime_approval_socket: Path | None = None,
-                 runtime_approval_gid: int | None = None):
+                 runtime_approval_gid: int | None = None,
+                 scheduler_concurrency: int = 2):
         self.database_path = database_path
         self.socket_path = socket_path
         self.admin_gid = admin_gid
@@ -185,6 +186,8 @@ class VibecoderDaemon:
         self.worker_python, self.worker_helper = worker_python, worker_helper
         self.runtime_approval_socket = runtime_approval_socket or socket_path.with_name("runtime-approval.sock")
         self.runtime_approval_gid = runtime_approval_gid
+        if scheduler_concurrency < 1: raise ValueError("scheduler_concurrency debe ser positivo")
+        self.scheduler_concurrency = scheduler_concurrency
         self.repository: SQLiteRepository | None = None
         self.service: ControlService | None = None
         self.server: ControlServer | None = None
@@ -194,7 +197,7 @@ class VibecoderDaemon:
         self.approval_server: RuntimeApprovalServer | None = None
         self.approval_thread: threading.Thread | None = None
         self.stopping = False
-        self.scheduler_thread: threading.Thread | None = None
+        self.scheduler_threads: list[threading.Thread] = []
         self.scheduler_stop = threading.Event()
 
     def start(self) -> None:
@@ -240,8 +243,10 @@ class VibecoderDaemon:
             self.approval_thread = threading.Thread(target=self.approval_server.serve_forever,
                 name="runtime-approvals", daemon=True); self.approval_thread.start()
             self.scheduler_stop.clear()
-            self.scheduler_thread = threading.Thread(target=self._scheduler_loop,
-                name="workflow-scheduler", daemon=True); self.scheduler_thread.start()
+            self.scheduler_threads = [threading.Thread(target=self._scheduler_loop,
+                name=f"workflow-scheduler-{index + 1}", daemon=True)
+                for index in range(self.scheduler_concurrency)]
+            for thread in self.scheduler_threads: thread.start()
         except Exception:
             self.server.server_close()
             self.socket_path.unlink(missing_ok=True)
@@ -270,7 +275,6 @@ class VibecoderDaemon:
                 provisioner, self.admin_gid,
                 {"codex": self.codex_installation or CodexInstallationManager(DEFAULT_PLUGIN_BINARIES / "codex", DEFAULT_CODEX_MANIFEST)})
             scheduler = PersistentScheduler(repository, WorkflowService(repository, identity, workers))
-            scheduler.recover()
             while not self.scheduler_stop.wait(1.0):
                 try: scheduler.cycle()
                 except Exception:
@@ -310,8 +314,8 @@ class VibecoderDaemon:
                     self.approval_server.shutdown(); self.approval_server.server_close(); self.approval_server = None
                 self.runtime_approval_socket.unlink(missing_ok=True)
                 self.scheduler_stop.set()
-                if self.scheduler_thread is not None:
-                    self.scheduler_thread.join(timeout=5); self.scheduler_thread = None
+                for thread in self.scheduler_threads: thread.join(timeout=5)
+                self.scheduler_threads = []
             finally:
                 if self.repository is not None:
                     if self.workers is not None:

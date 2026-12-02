@@ -85,6 +85,16 @@ agentes ni tareas. Su respuesta no nombró la label concreta (`M079-D11`), por
 lo que el prompt ahora exige `vibecoder:approve`/`vibecoder:cancel`; la garantía
 operativa de no aprobación sí quedó demostrada.
 
+`IH-08` publicó la revisión 2 y marcó la revisión 1 como `SUPERSEDED`; `IH-09`
+aprobó exactamente revisión 2 y su digest mediante el actor numérico
+`57227182`. La materialización creó `puntuacion`, `progresion` y las tareas
+`issue5-t1`–`issue5-t3` de forma atómica. Las dos primeras publicaron los PR #6
+y #7 con ramas y títulos canónicos. La observación temporal demostró que se
+ejecutaron en serie pese a ser independientes (`M079-D12`). Se activó una pausa
+administrativa después de ambas, dejando t3 pendiente, y se corrigió el daemon
+con dos runners y reserva transaccional de capacidad. La suite contiene 268
+pruebas.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,
@@ -130,6 +140,8 @@ turnos. La estimación se revisará si aparecen retries del proveedor.
 - `IH-05`: solicitud compacta del plan multiagente.
 - `IH-06`: pregunta ordinaria sobre la revisión 1.
 - `IH-07`: conformidad natural no autorizante.
+- `IH-08`: solicitud explícita de revisión.
+- `IH-09`: aprobación humana mediante `vibecoder:approve`.
 
 Las tentativas iniciales de device code que no llegaron a autorizarse se
 cancelaron y no se contabilizan como autenticaciones satisfactorias. Un turno

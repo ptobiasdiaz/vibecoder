@@ -716,6 +716,9 @@ class WorkflowService:
                 "operation, identifier, name, role, responsibilities, exclusions y justification. No uses title, summary, proposed_agents, "
                 "depends_on ni notes como claves del plan. Los agentes nuevos se declaran con operaciones create y las tareas pueden "
                 "asignarse a ese estado proyectado. "
+                "Si el usuario expresa aprobación o conformidad en lenguaje natural, no apruebes: explica explícitamente que debe añadir "
+                "la etiqueta vibecoder:approve. Si expresa cancelación en lenguaje natural, no canceles: explica explícitamente que debe "
+                "añadir la etiqueta vibecoder:cancel. Quitar vibecoder:active solo desactiva la conversación y no cancela trabajo. "
                 "Responde en el idioma del usuario.\nCATALOG\n"+canonical_json(catalog)+"\nOPERATIONAL_STATE\n"+
                 canonical_json(operational)+"\nAUTHORIZED_MESSAGE\n"+str(request["body"]))
         now=utc_now();self.repository.execute("UPDATE conversation_requests SET state='RUNNING',attempt_count=attempt_count+1,updated_at=? WHERE id=?",(now,request_id))

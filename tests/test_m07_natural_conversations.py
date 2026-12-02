@@ -97,6 +97,8 @@ class NaturalConversationTests(unittest.TestCase):
         self.assertIn("architecture_decisions, agent_operations y tasks",prompt)
         self.assertIn("operation, identifier, name, role, responsibilities, exclusions y justification",prompt)
         self.assertIn("No uses title, summary, proposed_agents",prompt)
+        self.assertIn("etiqueta vibecoder:approve",prompt)
+        self.assertIn("etiqueta vibecoder:cancel",prompt)
         self.api.comments_data.append({"id":203,"user":{"id":7},"body":"Adelante","created_at":NOW});self.service.poll("project");second=self.repo.query_one("SELECT id FROM conversation_requests WHERE id<>?",(request,))["id"];self.workers.push({"version":1,"intent":"ANSWER","response":"Use the explicit approval mechanism."});self.service.interpret_message(second);self.assertEqual(self.repo.query_one("SELECT count(*) n FROM approvals")["n"],0)
 
     def test_plan_question_preserves_digest_and_revision_supersedes_old_approval(self):

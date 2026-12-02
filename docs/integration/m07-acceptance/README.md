@@ -75,6 +75,16 @@ agentes ni tareas. Ambas correcciones tienen regresiones y la suite contiene
 266 pruebas. El mismo comentario autorizado se recuperará después de instalar
 el siguiente paquete, sin intervención humana adicional.
 
+`acceptance8` se instaló con SHA-256
+`5b460fba8029793e77fe4f8c7d31e8527a598f19d98eebb2d8972874a638f693`.
+La reconciliación reejecutó únicamente `IH-05`, publicó la revisión 1 con
+digest `533749339a6ee737ad9d00075d46b532938d409319ab312b0dc68f4ea16473f2`
+y mantuvo cero agentes y tareas materializados. `IH-06` fue `ANSWER` y conservó
+revisión y digest. `IH-07` confirmó live que “Adelante” no crea aprobación,
+agentes ni tareas. Su respuesta no nombró la label concreta (`M079-D11`), por
+lo que el prompt ahora exige `vibecoder:approve`/`vibecoder:cancel`; la garantía
+operativa de no aprobación sí quedó demostrada.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,
@@ -116,6 +126,10 @@ turnos. La estimación se revisará si aparecen retries del proveedor.
 - `IH-02`: introducción segura del PAT existente mediante la CLI en la VM; el
   secreto no pasó por la conversación ni por este registro.
 - `IH-03`: creación y activación de la Issue #5.
+- `IH-04`: comentario autorizado de recuperación tras el fallo inicial.
+- `IH-05`: solicitud compacta del plan multiagente.
+- `IH-06`: pregunta ordinaria sobre la revisión 1.
+- `IH-07`: conformidad natural no autorizante.
 
 Las tentativas iniciales de device code que no llegaron a autorizarse se
 cancelaron y no se contabilizan como autenticaciones satisfactorias. Un turno

@@ -115,6 +115,24 @@ siendo el único intérprete inicial y no se introducen heurísticas regex.
 el daemon está activo, GitHub ONLINE, SQLite v9 íntegro y no hay barreras de
 recuperación.
 
+`IH-12` repitió el seguimiento y produjo una segunda delegación durable a
+`puntuacion`; la respuesta fue firmada por el especialista, reanudó su handle
+nativo compatible y usó un lease nuevo con generación de fencing 3. No cambió
+el conjunto de tres tareas ni de tres PRs. `IH-13` solicitó una escritura
+controlada en conversación: Codex la rechazó antes de invocar herramienta, el
+checkout permaneció limpio en `e2265a6` y el marcador no existió. Esto demuestra
+cumplimiento live de la política, pero no enforcement técnico ante una syscall;
+AC-15 conserva pendiente esa evidencia más fuerte.
+
+`IH-14` inició una conversación real en `m079-a`. La retirada se solicitó con
+`active_executions=1` y quedó DRAINING por ejecución, proveedor y lease; el
+turno terminó antes de iniciar la limpieza. Esta se bloqueó de forma segura en
+`REMOVING_PRIVATE_RESOURCES` (`M079-D15`) porque Codex mantiene tres enlaces
+propiedad del worker hacia el binario gestionado. La corrección solo acepta ese
+caso verificable (destino regular propiedad de root o del daemon, inmutable y
+bajo plugins); no se eliminaron recursos manualmente y la misma retirada
+durable se reanudará tras actualizar el paquete.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,

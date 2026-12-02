@@ -1,7 +1,9 @@
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from vibecoder.runtime_protocol import encode_runtime
-from vibecoder.worker_launcher_service import _maintenance_path, deprovision_worker, receive_frame, validate_request
+from vibecoder.worker_launcher_service import _maintenance_path, _managed_runtime_link_is_safe, deprovision_worker, receive_frame, validate_request
 
 
 class WorkerLauncherServiceTests(unittest.TestCase):
@@ -42,6 +44,19 @@ class WorkerLauncherServiceTests(unittest.TestCase):
         worker="12345678-1234-1234-1234-123456789abc"
         for user,path in (("root",f"/var/lib/vibecoder/workers/{worker}"),("vibecoder-w-123456781234","/etc")):
             with self.assertRaises(ValueError):deprovision_worker(worker,user,path)
+
+    def test_managed_runtime_link_requires_owned_immutable_plugin_target(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);plugins=root/"plugins";version=plugins/"codex"/"1.0";version.mkdir(parents=True)
+            for directory in (plugins,plugins/"codex",version):directory.chmod(0o755)
+            binary=version/"codex";binary.write_text("binary");binary.chmod(0o555)
+            private=root/"private";private.mkdir();safe=private/"apply_patch";safe.symlink_to(binary)
+            uid=os.getuid()
+            self.assertTrue(_managed_runtime_link_is_safe(safe,uid,plugins_root=plugins,trusted_uid=uid))
+            outside=root/"outside";outside.write_text("outside");external=private/"external";external.symlink_to(outside)
+            self.assertFalse(_managed_runtime_link_is_safe(external,uid,plugins_root=plugins,trusted_uid=uid))
+            binary.chmod(0o775)
+            self.assertFalse(_managed_runtime_link_is_safe(safe,uid,plugins_root=plugins,trusted_uid=uid))
 
 
 if __name__ == "__main__": unittest.main()

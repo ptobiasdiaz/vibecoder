@@ -22,6 +22,36 @@ _WORKER_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 _DEPROVISION_LOCK = threading.Lock()
 
 
+def _managed_runtime_link_is_safe(link: Path, worker_uid: int, *,
+                                  plugins_root: Path = Path("/var/lib/vibecoder/plugins"),
+                                  trusted_uid: int | None = None) -> bool:
+    """Accept only worker-owned links into an immutable managed plugin tree.
+
+    Deprovisioning unlinks these entries and never follows them.  Verifying the
+    complete destination chain still distinguishes Codex' managed runtime links
+    from arbitrary escapes before a root-owned recursive removal begins.
+    """
+    try:
+        if trusted_uid is None:
+            trusted_uids={0,pwd.getpwnam("vibecoder").pw_uid}
+        else:
+            trusted_uids={trusted_uid}
+        info=link.lstat()
+        if not stat.S_ISLNK(info.st_mode) or info.st_uid!=worker_uid:return False
+        root=plugins_root.resolve(strict=True);target=link.resolve(strict=True)
+        relative=target.relative_to(root)
+        root_info=root.lstat()
+        if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid not in trusted_uids or stat.S_IMODE(root_info.st_mode)&0o022:return False
+        current=root
+        for component in relative.parts[:-1]:
+            current=current/component;part=current.lstat()
+            if stat.S_ISLNK(part.st_mode) or not stat.S_ISDIR(part.st_mode) or part.st_uid not in trusted_uids or stat.S_IMODE(part.st_mode)&0o022:return False
+        target_info=target.lstat()
+        return stat.S_ISREG(target_info.st_mode) and target_info.st_uid in trusted_uids and not stat.S_IMODE(target_info.st_mode)&0o022
+    except (FileNotFoundError,KeyError,RuntimeError,ValueError,OSError):
+        return False
+
+
 def receive_frame(connection: socket.socket) -> bytes:
     """Read exactly one bounded frame; SOCK_STREAM may split any send."""
     header = bytearray()
@@ -117,7 +147,9 @@ def _deprovision_worker_locked(worker_id: str, unix_user: str, storage_path: str
             if stat.S_ISLNK(info.st_mode) or info.st_uid!=account.pw_uid:raise RuntimeError("recurso privado no verificable")
             for name in dirs+files:
                 candidate=current_path/name;entry=candidate.lstat()
-                if stat.S_ISLNK(entry.st_mode) or entry.st_uid!=account.pw_uid:raise RuntimeError("recurso privado inseguro o compartido")
+                if entry.st_uid!=account.pw_uid:raise RuntimeError("recurso privado inseguro o compartido")
+                if stat.S_ISLNK(entry.st_mode) and not _managed_runtime_link_is_safe(candidate,account.pw_uid):
+                    raise RuntimeError("enlace privado fuera del runtime gestionado")
         shutil.rmtree(expected_storage)
     removed=subprocess.run(("/usr/sbin/userdel","--",expected_user),stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,check=False,timeout=30)
     if removed.returncode:raise RuntimeError("no se pudo eliminar la identidad Unix del worker")

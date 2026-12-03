@@ -133,6 +133,53 @@ caso verificable (destino regular propiedad de root o del daemon, inmutable y
 bajo plugins); no se eliminaron recursos manualmente y la misma retirada
 durable se reanudará tras actualizar el paquete.
 
+`acceptance14` se instaló con SHA-256
+`16c064c6222189540126dbf29cfd2e11909929f0aaeb356bf4ff8948bc89b95e`.
+La misma solicitud durable continuó automáticamente y dejó `m079-a` en
+`RETIRED`. Se verificó la ausencia de su usuario, grupo, almacenamiento,
+procesos y unidades exclusivas; no se hizo limpieza manual. El registro
+histórico del worker y el historial de los tres agentes permanecen accesibles,
+y `m079-b` sigue `READY`.
+
+`IH-15` produjo un turno satisfactorio del mismo UUID de `main` en `m079-b`.
+El turno usó un lease nuevo, fencing 16 y `RECONSTRUCT` con manifiesto
+persistente, sin handle nativo transferido. La respuesta recordó correctamente
+`issue5-t1`–`issue5-t3`, `puntuacion`, `progresion`, sus dependencias y las
+comprobaciones recomendadas antes del merge. AC-17 y AC-18 quedan demostrados
+live; la recuperación parcial de limpieza de AC-19 queda respaldada por el
+reinicio/actualización entre el bloqueo verificable y la finalización.
+
+`IH-16` cerró el periodo activo 1 sin inferencia y conservó el trabajo
+aprobado. `IH-17` se persistió como `INACTIVE_CONTEXT`, sin solicitud
+ejecutable. `IH-18` abrió el periodo 2 y publicó únicamente la notificación
+determinista; `IH-19` demostró que main veía aquella preferencia en un nuevo
+turno, sin respuestas retroactivas ni trabajo adicional.
+
+`IH-20` canceló humanamente el plan 1, revisión 2, por su digest exacto. Se
+conservaron `issue5-t1`–`issue5-t3`, sus commits, ramas y PR. `IH-21` creó el
+plan independiente 2, revisión global 3, y `IH-22` lo aprobó; la única tarea
+materializada fue `issue5-t4`, demostrando numeración acumulativa. Su primer
+intento partió de la base todavía no consolidada y terminó `NO_CHANGES` sin
+publicar; tras los merges humanos de `IH-23`, el retry explícito conservó UUID,
+número y rama, partió de `5a8958b` y publicó el PR #9.
+
+Los PR #6, #7 y #8 se validaron localmente en orden y pasaron 12 pruebas antes
+del merge humano. GitHub cerró la Issue tras el primero; vibecoder mantuvo el
+plan 2 en `FAILED`, demostrando que el cierre remoto no implica completitud.
+`IH-24` creó una corrección autorizada en el mismo PR #9: conservó identidad,
+rama y título, añadió el commit `a9b1405`, actualizó un único bloque de
+metadatos y no consumió `t5`. `IH-25` fusionó el PR #9 en `1fd27c3`; el plan 2
+pasó a `COMPLETED` y la proyección quedó `vibecoder:completed`, sin operación
+de cierre o reapertura del daemon.
+
+Después de `IH-26`, el usuario precisó la política terminal: una Issue cerrada
+y realmente completada debe retirar `vibecoder:active` y dejar solo
+`vibecoder:completed`. Se registró como `M079-D16`. La implementación cierra el
+periodo con evidencia `ISSUE_CLOSED_COMPLETED` antes de clasificar comentarios,
+pero conserva activación y trabajo ante un cierre prematuro. Reabrir no activa
+automáticamente. Dos regresiones cubren ambos lados de la condición; `IH-26`
+no se repetirá y debe quedar como contexto inactivo tras desplegar la corrección.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,
@@ -180,6 +227,16 @@ turnos. La estimación se revisará si aparecen retries del proveedor.
 - `IH-07`: conformidad natural no autorizante.
 - `IH-08`: solicitud explícita de revisión.
 - `IH-09`: aprobación humana mediante `vibecoder:approve`.
+- `IH-10`–`IH-12`: consulta especialista y seguimiento contextual corregido.
+- `IH-13`: prueba conversacional de política de solo lectura.
+- `IH-14`: operación real y retirada del worker mientras estaba ocupado.
+- `IH-15`: continuidad de `main` en el worker restante tras la retirada.
+- `IH-16`–`IH-19`: desactivación, contexto inactivo, reactivación y continuidad.
+- `IH-20`: cancelación humana del plan 1.
+- `IH-21`–`IH-22`: propuesta y aprobación independiente del plan 2.
+- `IH-23`: merges humanos de los PR #6–#8.
+- `IH-24`: corrección humana del PR #9.
+- `IH-25`: merge humano del PR #9 y finalización del plan 2.
 
 Las tentativas iniciales de device code que no llegaron a autorizarse se
 cancelaron y no se contabilizan como autenticaciones satisfactorias. Un turno

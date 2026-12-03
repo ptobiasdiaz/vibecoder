@@ -56,6 +56,8 @@ validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
 - M07.6 makes schema v7 label events authoritative for Issue activation and
   explicit plan actions. Snapshots never authorize; approve/cancel bind to one
   published revision, and cancellation never discards prior results or UNKNOWN.
+  A remotely closed Issue auto-deactivates only after its latest plan is truly
+  completed; premature closure never stops approved work.
 - M07.7 makes schema v8 worker retirements authoritative. DRAINING workers
   receive no new work; RETIRED rows and handles remain historical evidence.
   Never bypass UNKNOWN or delete Unix resources whose ownership is uncertain.

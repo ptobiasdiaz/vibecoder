@@ -22,8 +22,8 @@ class Identity:
 
 class API:
     def __init__(self):
-        self.labels=set();self.events=[];self.comments_data=[];self.posted=[];self.operations=[];self.next_id=500
-    def issues(self,*args):return [{"id":101,"number":1,"state":"open","user":{"id":7},"title":"Feature","body":"Discuss feature","labels":[{"name":x} for x in sorted(self.labels)],"created_at":NOW,"updated_at":NOW}]
+        self.labels=set();self.events=[];self.comments_data=[];self.posted=[];self.operations=[];self.next_id=500;self.issue_state="open"
+    def issues(self,*args):return [{"id":101,"number":1,"state":self.issue_state,"user":{"id":7},"title":"Feature","body":"Discuss feature","labels":[{"name":x} for x in sorted(self.labels)],"created_at":NOW,"updated_at":NOW}]
     def comments(self,*args):return list(self.comments_data)+list(self.posted)
     def issue_events(self,*args):return list(self.events)
     def ensure_label(self,t,r,n,c,d):self.operations.append(("ensure",n,c,d));return {"id":n,"name":n,"color":c,"description":d}
@@ -111,6 +111,26 @@ class GitHubLabelLifecycleTests(unittest.TestCase):
     def test_aggregate_precedence_and_reconciliation_preserve_foreign_labels(self):
         self.assertEqual(aggregate_plan_state({"state":"CANCELLING"},[],[]),"vibecoder:cancelling");self.assertEqual(aggregate_plan_state({"state":"MATERIALIZED"},[{"status":"RUNNING"}],[]),"vibecoder:working");self.assertEqual(aggregate_plan_state({"state":"MATERIALIZED"},[{"status":"COMPLETED"}],[{"status":"OPEN"}]),"vibecoder:awaiting-merge");self.assertEqual(aggregate_plan_state({"state":"MATERIALIZED"},[{"status":"COMPLETED"}],[{"status":"MERGED"}]),"vibecoder:completed")
         issue=self.activate();self.api.labels|={"bug","vibecoder:completed"};result=self.service.reconcile_issue_labels(issue,api=self.api,token="synthetic",observed=set(self.api.labels));self.assertIn("bug",self.api.labels);self.assertNotIn("vibecoder:completed",self.api.labels);self.assertIn("vibecoder:active",result["desired"])
+
+    def test_closed_completed_issue_auto_deactivates_without_processing_later_comment(self):
+        issue,plan=self.propose();cycle=self.repo.query_one("SELECT id FROM plan_cycles")
+        self.repo.execute("UPDATE plan_cycles SET state='COMPLETED',updated_at=? WHERE id=?",(NOW,cycle["id"]))
+        self.api.labels|={"vibecoder:completed"};self.api.issue_state="closed"
+        self.api.comments_data.append({"id":70,"user":{"id":7},"body":"closed follow-up","created_at":"2026-12-01T02:00:00+00:00"})
+        requests=self.repo.query_one("SELECT count(*) n FROM conversation_requests")["n"]
+        self.service.poll("project")
+        self.assertIsNone(self.service._active_period(issue));self.assertNotIn("vibecoder:active",self.api.labels);self.assertIn("vibecoder:completed",self.api.labels)
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM conversation_requests")["n"],requests)
+        self.assertEqual(self.repo.query_one("SELECT classification FROM conversation_message_classifications WHERE message_id=(SELECT id FROM authorized_messages WHERE remote_id='70')")["classification"],"INACTIVE_CONTEXT")
+        audit=self.repo.query_one("SELECT actor,operation,detail_json FROM audit_events WHERE operation='issue.conversation.auto_deactivate'")
+        self.assertEqual(audit["actor"],"daemon");self.assertIn("ISSUE_CLOSED_COMPLETED",audit["detail_json"])
+
+    def test_closed_incomplete_issue_remains_active(self):
+        issue,plan=self.propose();self.api.issue_state="closed"
+        self.api.comments_data.append({"id":71,"user":{"id":7},"body":"still active","created_at":"2026-12-01T02:00:00+00:00"})
+        self.service.poll("project")
+        self.assertIsNotNone(self.service._active_period(issue));self.assertIn("vibecoder:active",self.api.labels)
+        self.assertIsNotNone(self.repo.query_one("SELECT 1 FROM conversation_requests q JOIN authorized_messages m ON m.id=q.message_id WHERE m.remote_id='71'"))
 
     def test_backup_preserves_activation_events_cycles_and_actions(self):
         issue,plan=self.propose();self.api.event(60,"labeled","vibecoder:cancel",created="2099-01-01T10:00:00+00:00");self.service.poll("project");self.repo.execute("INSERT INTO operational_pauses VALUES('pause','GLOBAL',NULL,'ALL','backup','test',?,NULL)",(NOW,));root=Path(self.temp.name);backup=MaintenanceService(self.repo,root,root/"backups").create_backup("test");copy=sqlite3.connect(Path(backup["path"])/"vibecoder.db")

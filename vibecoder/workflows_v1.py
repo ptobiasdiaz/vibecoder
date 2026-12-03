@@ -173,6 +173,7 @@ class WorkflowService:
             if not self.repository.query_one("SELECT 1 FROM issue_workflows WHERE id=?", (issue_id,)):
                 self.repository.execute("INSERT INTO issue_workflows VALUES(?,?,?,?,?,?,?)", (issue_id,project_id,remote_id,number,"NEW",now,utc_now())); counts["issues"] += 1
             self._ingest_label_events(project,item,issue_id,authorized,api,token,counts)
+            self._deactivate_closed_completed(issue_id,item)
             active=self._active_period(issue_id)
             if author not in authorized:
                 counts["discarded"] += self._discard(project_id,"ISSUE",str(remote_id),author,now,"UNAUTHORIZED_AUTHOR")
@@ -210,7 +211,8 @@ class WorkflowService:
                 if str(pending["remote_id"]) not in seen_comments:
                     self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='SOURCE_DELETED',updated_at=? WHERE id=?",(utc_now(),pending["id"]))
             self._process_plan_actions(issue_id,counts,api,token)
-            self.reconcile_issue_labels(issue_id,api=api,token=token,observed=observed_names)
+            self.reconcile_issue_labels(issue_id,api=api,token=token,observed=observed_names,
+                                        remote_closed=str(item.get("state") or "").lower()=="closed")
         counts["merges"] += self._poll_pull_requests(project, token, api, authorized)
         now = utc_now(); self.repository.execute("INSERT INTO workflow_cursors VALUES(?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET last_poll_at=excluded.last_poll_at,last_success_at=excluded.last_success_at,last_error=NULL,updated_at=excluded.updated_at", (project_id,now,now,None,now))
         return counts
@@ -347,7 +349,17 @@ class WorkflowService:
             AND c.eligibility='ELIGIBLE' ORDER BY w.created_at DESC,p.revision DESC LIMIT 1""",(issue_id,created))
         return row
 
-    def reconcile_issue_labels(self,issue_id,*,api=None,token=None,observed=None):
+    def _deactivate_closed_completed(self,issue_id,item):
+        if str(item.get("state") or "").lower() != "closed":return False
+        active=self._active_period(issue_id);cycle=self._latest_plan(issue_id)
+        if not active or not cycle or cycle["state"]!="COMPLETED":return False
+        now=utc_now();event_id=f"system:issue-closed-completed:{issue_id}:{active['generation']}"
+        self.repository.execute("UPDATE issue_activation_periods SET deactivated_event_id=?,deactivated_by=NULL,deactivated_at=? WHERE id=?",(event_id,now,active["id"]))
+        self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='ISSUE_CLOSED_COMPLETED',updated_at=? WHERE issue_id=? AND state IN ('PENDING','WAITING_RETRY','DELEGATION_PENDING')",(now,issue_id))
+        self.repository.execute("INSERT INTO audit_events VALUES(?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),"daemon","issue.conversation.auto_deactivate","issue",issue_id,"SUCCEEDED",canonical_json({"activation_generation":int(active["generation"]),"reason":"ISSUE_CLOSED_COMPLETED"}),now))
+        return True
+
+    def reconcile_issue_labels(self,issue_id,*,api=None,token=None,observed=None,remote_closed=False):
         issue=self._issue(issue_id);project=self._project(str(issue["project_id"]));api=api or self.api_factory()
         if token is None:token,_=self.identity.credential_for_internal_use()
         observed=set(observed or ());active=bool(self._active_period(issue_id));cycle=self._latest_plan(issue_id);tasks=[];prs=[];published=False;unknown=False
@@ -362,7 +374,10 @@ class WorkflowService:
             op=self._external("GITHUB_LABEL_ADD","issue",issue_id,f"label:add:{issue_id}:{name}:{state or 'none'}",name)
             try:api.add_label(token,str(project["canonical_name"]),int(issue["issue_number"]),name);self._external_status(op,"SUCCEEDED",name)
             except Exception:self._external_status(op,"UNKNOWN")
-        for name in sorted((observed&STATE_LABELS)-desired):
+        remove=((observed&STATE_LABELS)-desired)
+        if remote_closed and state=="vibecoder:completed" and not active and "vibecoder:active" in observed:
+            remove.add("vibecoder:active")
+        for name in sorted(remove):
             op=self._external("GITHUB_LABEL_REMOVE","issue",issue_id,f"label:remove:{issue_id}:{name}:{state or 'none'}",name)
             try:api.remove_label(token,str(project["canonical_name"]),int(issue["issue_number"]),name);self._external_status(op,"SUCCEEDED",name)
             except Exception:self._external_status(op,"UNKNOWN")

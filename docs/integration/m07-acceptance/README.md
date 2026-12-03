@@ -178,7 +178,26 @@ y realmente completada debe retirar `vibecoder:active` y dejar solo
 periodo con evidencia `ISSUE_CLOSED_COMPLETED` antes de clasificar comentarios,
 pero conserva activación y trabajo ante un cierre prematuro. Reabrir no activa
 automáticamente. Dos regresiones cubren ambos lados de la condición; `IH-26`
-no se repetirá y debe quedar como contexto inactivo tras desplegar la corrección.
+alcanzó a ingerirse antes del despliegue y su derivación falló sin crear plan ni
+operaciones parciales. No se repetirá en la Issue cerrada; las operaciones
+administrativas restantes usarán una Issue nueva y activa.
+
+`acceptance15` se instaló con SHA-256
+`dc7e8a51de1ae3ab7e289e07dcfdffaebde428cfdb04a2582970cb84931d3d4c`.
+El siguiente polling cerró el periodo 2 con actor de sistema, persistió la
+auditoría y retiró `vibecoder:active`. GitHub conserva únicamente
+`vibecoder:completed`; los planes 1 y 2 siguen `CANCELLED` y `COMPLETED`.
+
+`IH-27` creó la Issue #10 para el ciclo administrativo. Antes de ejecutar la
+solicitud apareció un comentario con sintaxis heredada y marcador reservado.
+GitHub lo atribuyó al ID autorizado compartido `57227182`, pero SQLite demostró
+que no procedía de vibecoder: no había revisión, publicación, operación externa
+ni job correlacionado. Se registró `M079-D17`; la campaña quedó pausada antes de
+inferir. La corrección exige evidencia del ledger para cualquier marcador
+`vibecoder:plan`, `vibecoder:conversation` o `vibecoder:notice`, descarta los
+marcadores externos y recupera de forma determinista solicitudes ya ingeridas.
+Dos regresiones prueban tanto la primera ingesta como la recuperación previa a
+ejecución. La suite completa alcanza 273 pruebas sin fallos ni omisiones.
 
 ## Estimación de inferencia
 

@@ -191,6 +191,15 @@ class WorkflowService:
                 # plan marker for reconciliation.  They are output, never new
                 # agent instructions, even though the PAT owner is authorized.
                 if self._is_own_publication(cid,body): continue
+                # Reserved publication markers are accepted only when the
+                # durable ledger proves that this daemon emitted them.  An
+                # otherwise-authorized account may be shared with the PAT
+                # owner, so an uncorrelated marker must not be allowed to
+                # impersonate daemon output or become agent-visible input.
+                if self._has_reserved_publication_marker(body):
+                    counts["discarded"] += self._discard(project_id,"ISSUE_COMMENT",cid,cauthor,created,"UNVERIFIED_RESERVED_MARKER")
+                    self._reject_conversation_message(cid,"UNVERIFIED_RESERVED_MARKER")
+                    continue
                 if active:
                     before=self.repository.query_one("SELECT id FROM authorized_messages WHERE remote_kind='ISSUE_COMMENT' AND remote_id=?",(cid,));classification=self.repository.query_one("SELECT classification FROM conversation_message_classifications WHERE message_id=?",(before["id"],)) if before else None
                     historical=created<str(active["activated_at"])
@@ -716,6 +725,8 @@ class WorkflowService:
         request=self._conversation_request(request_id)
         if request["state"] in {"COMPLETED","PUBLICATION_PENDING","RESPONSE_READY","DELEGATION_PENDING"}:
             return request
+        if request["state"] not in {"PENDING","WAITING_RETRY"}:
+            return request
         if not self.repository.query_one("SELECT 1 FROM project_authorized_users WHERE project_id=? AND github_user_id=?",
                 (request["project_id"],request["author_github_id"])):
             self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='AUTHORIZATION_REVOKED',updated_at=? WHERE id=?",(utc_now(),request_id));return self._conversation_request(request_id)
@@ -1152,6 +1163,18 @@ class WorkflowService:
         if conversation and self.repository.query_one("SELECT 1 FROM conversation_publications WHERE id=? AND status IN ('INTENDED','UNKNOWN','SUCCEEDED')",(conversation.group(1),)):return True
         plan=re.search(r"<!-- vibecoder:plan:([0-9a-f-]{36}) -->",body)
         return bool(plan and self.repository.query_one("SELECT 1 FROM workflow_publications WHERE plan_revision_id=?",(plan.group(1),)))
+    @staticmethod
+    def _has_reserved_publication_marker(body):
+        return bool(re.search(r"<!--\s*vibecoder:(?:plan|conversation|notice):",body,re.IGNORECASE))
+    def _reject_conversation_message(self,remote_id,reason):
+        now=utc_now()
+        self.repository.execute("""UPDATE conversation_requests SET state='REJECTED',error_category=?,updated_at=?
+            WHERE message_id IN (SELECT id FROM authorized_messages WHERE remote_kind='ISSUE_COMMENT' AND remote_id=?)
+            AND state IN ('PENDING','WAITING_RETRY')""",(reason,now,str(remote_id)))
+        self.repository.execute("""UPDATE scheduled_jobs SET state='CANCELLED',updated_at=?
+            WHERE source_type='conversation_request' AND source_id IN (
+                SELECT q.id FROM conversation_requests q JOIN authorized_messages m ON m.id=q.message_id
+                WHERE m.remote_kind='ISSUE_COMMENT' AND m.remote_id=?) AND state='PENDING'""",(now,str(remote_id)))
     def _persist_plan_value(self,request,value):
         planning=MultiAgentPlanService(self.repository);catalog,digest=planning.catalog(str(request["project_id"]));validated=planning.validate(str(request["project_id"]),value);encoded=canonical_json(validated.canonical);plan_hash=hashlib.sha256(encoded.encode()).hexdigest()
         existing=self.repository.query_one("SELECT * FROM plan_revisions WHERE issue_id=? AND canonical_hash=?",(request["issue_id"],plan_hash))

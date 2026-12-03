@@ -12,7 +12,7 @@ from vibecoder.maintenance_v1 import MaintenanceService
 from vibecoder.scheduler_v1 import PersistentScheduler
 from vibecoder.sqlite import SQLiteRepository
 from vibecoder.workflows_v1 import WorkflowService
-from vibecoder.errors import RetryDeferred
+from vibecoder.errors import RetryDeferred, ValidationError
 from vibecoder.hybrid_sessions import AgentBusyError
 
 
@@ -40,7 +40,7 @@ class API:
         branch=str(a[-1]);return self.branches.get(branch,self.current_sha if branch=="main" else None)
 
 class Workers:
-    def __init__(self, repo): self.repo=repo;self.commit_changes=False
+    def __init__(self, repo): self.repo=repo;self.commit_changes=False;self.last_instructions=None
     def list(self): return [{"id":"worker","name":"fake-1","status":"READY","active_executions":0,"concurrency_limit":1}]
     def create_session(self,project_id,agent_id,purpose,context_hash,worker_query,workspace_id=None):
         now="2026-01-01T00:00:00+00:00";sid="session-"+purpose.lower()
@@ -60,6 +60,7 @@ class Workers:
         self.repo.execute("INSERT OR IGNORE INTO provider_executions VALUES(?,?, 'worker',?,'FINISHED','SUCCEEDED',NULL,NULL,?,'{}',?,?)",(execution,session_id,key,json.dumps({"text":json.dumps(plan)}),now,now))
         return {"id":execution,"session_id":session_id,"outcome":"SUCCEEDED","result_json":json.dumps({"text":json.dumps(plan)})}
     def execute_agent(self,*,agent_id,project_id,purpose,idempotency_key,instructions,workspace_id=None,**kwargs):
+        self.last_instructions=instructions
         session=self.create_session(project_id,agent_id,purpose,"hybrid", "worker",workspace_id)
         return self.execute(session["id"],idempotency_key,instructions,**kwargs)
 
@@ -111,6 +112,14 @@ class M06WorkflowTests(unittest.TestCase):
         tasks=self.service._validate_plan(value)
         self.assertEqual([task.logical_id for task in tasks],["t1","t2"])
         self.assertEqual(tasks[1].dependencies,("t1",))
+    def test_conversation_contract_spells_out_agent_operation_compare_and_set_fields(self):
+        self.service.poll("project")
+        request=self.repo.query_one("SELECT id FROM conversation_requests WHERE kind='INTERPRET'")
+        with self.assertRaises(ValidationError): self.service.interpret_message(request["id"])
+        prompt=self.service.workers.last_instructions
+        self.assertIn("Una actualización requiere exactamente operation, identifier, expected_revision",prompt)
+        self.assertIn("Archivar o reactivar requiere exactamente operation, identifier, expected_revision y justification",prompt)
+        self.assertIn("expected_revision debe ser el entero revision del agente en CATALOG",prompt)
     def test_explicit_plan_retry_reschedules_unpublished_existing_revision(self):
         self.service.poll("project")
         issue=self.repo.query_one("SELECT id FROM issue_workflows")

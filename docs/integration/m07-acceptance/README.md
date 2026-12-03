@@ -199,6 +199,15 @@ marcadores externos y recupera de forma determinista solicitudes ya ingeridas.
 Dos regresiones prueban tanto la primera ingesta como la recuperación previa a
 ejecución. La suite completa alcanza 273 pruebas sin fallos ni omisiones.
 
+`acceptance16` (`4542be7f91a747458fdb14f336539d56b19080edf67433b397c8c61b26f00090`)
+recuperó live la solicitud falsificada como `REJECTED` y canceló su job antes
+de inferencia. La solicitud original de `IH-27` sí ejecutó main, pero reveló
+`M079-D18`: el prompt no decía que `update`, `archive` y `reactivate` requieren
+el `expected_revision` actual aunque el validador CAS sí lo exige. La salida se
+rechazó sin plan ni operaciones parciales. La corrección explicita los esquemas
+exactos y está cubierta por una regresión de prompt; la suite alcanza 274
+pruebas sin fallos ni omisiones.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,

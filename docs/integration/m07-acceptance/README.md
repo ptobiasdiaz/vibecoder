@@ -2,8 +2,8 @@
 
 ## Punto de continuación
 
-Campaña `PARTIALLY_COMPLETED`. La instalación limpia comenzó con
-`0.0.2~acceptance1` y terminó con `0.0.2~acceptance18` bajo
+Campaña `COMPLETED`. La instalación limpia comenzó con
+`0.0.2~acceptance1`; la campaña inicial terminó con `0.0.2~acceptance18` bajo
 systemd con esquema v9. El proyecto `ptobiasdiaz/vibecoded_breakout` quedó
 registrado como `cce80ce9-372c-5c64-b5e6-ca8cd3b1f5ce`, main como
 `7299acc5-a148-4770-a670-75a3a50636bb`, GitHub está ONLINE con la identidad
@@ -237,7 +237,7 @@ turnos. La estimación se revisará si aparecen retries del proveedor.
 | AC-08 | PASS | LIVE | Plan multiagente y dos especialistas propuestos. |
 | AC-09 | PASS | LIVE | Pregunta, conformidad no autorizante, revisión y label exacta. |
 | AC-10 | PASS | LIVE | Materialización atómica e idempotente. |
-| AC-11 | BLOCKED | LIVE / OFFLINE | DAG y multiagente live; paralelismo corregido tras D12 solo probado offline. |
+| AC-11 | PASS | LIVE | Dos ejecuciones efectivas posteriores a D12 se solaparon 24.715752 s. |
 | AC-12 | PASS | LIVE | Ramas y PR #6–#9 con metadatos estructurados. |
 | AC-13 | PASS | LIVE | Delegación y seguimiento al especialista. |
 | AC-14 | PASS | LIVE | Conversación serializada por agente y progreso independiente. |
@@ -259,7 +259,7 @@ turnos. La estimación se revisará si aparecen retries del proveedor.
 | AC-30 | PASS | LIVE | Cuatro merges humanos y cierre automático por GitHub. |
 | AC-31 | PASS | LIVE | Daemon, workers y VM reiniciados. |
 | AC-32 | PASS | LIVE | Backup y restore oficiales, v9 íntegro. |
-| AC-33 | BLOCKED | OFFLINE / LIVE | Barrera live comprobada; snapshot no precedía números/efectos remotos posteriores. |
+| AC-33 | PASS | LIVE | Restore real pre-materialización con efectos remotos posteriores y barrera efectiva. |
 | AC-34 | PASS | LIVE | Último worker retirado; `STANDBY/ONLINE`. |
 | AC-35 | PASS | LIVE / INSPECTION | Acciones consumidas y proyecciones convergentes. |
 | AC-36 | PASS | INSPECTION | Cero secretos detectados en journals, residuos o UNKNOWN. |
@@ -304,6 +304,10 @@ turnos. La estimación se revisará si aparecen retries del proveedor.
 - `IH-28`: aprobación del plan de actualización y archivado.
 - `IH-29`: solicitud de reactivación de `progresion`.
 - `IH-30`: aprobación del plan administrativo de reactivación.
+- `IH-31`: autenticación agrupada de `m079-c` y `m079-d`.
+- `IH-32`: solicitud del plan compacto con dos tareas independientes.
+- `IH-33`: aprobación humana de la revisión exacta.
+- `IH-34`: merges humanos de los PR #11 y #12.
 
 ## Cierre técnico
 
@@ -340,8 +344,19 @@ cero leases, cero barreras y cero operaciones externas `UNKNOWN`. SQLite pasa
 `0660`; el secret store es `0700`. El escaneo acotado de journals no encontró
 patrones de token y no quedaron mecanismos de fault injection.
 
-La campaña no se declara completada: AC-11 carece de solapamiento live tras
-D12 y AC-33 carece del snapshot antiguo fuerte. No se inició M07.10.
+La ampliación de cierre reutilizó la Issue #10 y demostró AC-11 live con
+`issue10-t1` y `issue10-t2`: sus ejecuciones efectivas se solaparon
+`24.715752 s` (`17:12:00.205454–17:12:24.921206 UTC`). El backup oficial
+pre-materialización `backup-2026-12-04T170410.719978_0000-5bedb35c` tenía
+contador 0. Tras crear ramas y PR #11/#12 se verificó el backup posterior
+`backup-2026-12-04T171901.705900_0000-3ee30c3f`. Restaurar el primero produjo
+la discrepancia local/remota real y la barrera bloqueó progreso inseguro;
+restaurar el segundo recuperó las identidades originales sin duplicados.
+
+El usuario fusionó ambos PR y el plan quedó completado. M07.9 se declara
+completado: 34 PASS, dos PASS con limitaciones aceptadas y cero BLOCKED.
+`m079-c` queda `DRAINING` por dos sesiones pre-proveedor `UNKNOWN`; se conserva
+la barrera de retirada sin forzar ni borrar evidencia. No se inició M07.10.
 
 Las tentativas iniciales de device code que no llegaron a autorizarse se
 cancelaron y no se contabilizan como autenticaciones satisfactorias. Un turno

@@ -14,6 +14,7 @@ import subprocess
 import shutil
 from pathlib import Path
 from typing import Any
+from .errors import OperationError
 from .runtime_protocol import MAX_RUNTIME_MESSAGE, RUNTIME_PROTOCOL_VERSION, decode_runtime, encode_runtime
 from .worker_runtime import RuntimeLaunchSpec, SystemdWorkerLauncher
 
@@ -87,6 +88,12 @@ def validate_request(value: dict[str, Any]) -> tuple[RuntimeLaunchSpec, dict[str
     if not isinstance(request, dict) or request.get("worker_id") != worker_id: raise ValueError("runtime request no correlacionada")
     spec = RuntimeLaunchSpec(worker_id, str(args["unix_user"]), str(args["module"]), storage, workspace, timeout)
     spec.validate(); return spec, request
+
+def _workspace_phase(operation, message: str, category: str):
+    """Classify local launcher failures without exposing paths or content."""
+    try:return operation()
+    except OSError as exc:
+        raise OperationError(message,details={"category":category,"errno":exc.errno}) from exc
 
 def provision_worker(worker_id: str) -> dict[str, Any]:
     if not isinstance(worker_id,str) or not _WORKER_ID.fullmatch(worker_id):raise ValueError("worker id no válido")
@@ -274,10 +281,16 @@ def _handle(connection: socket.socket, launcher: SystemdWorkerLauncher, allowed_
                 result=restore_workers(_maintenance_path(value["arguments"]["source"],source=True))
             else:
                 spec, request = validate_request(value)
-                if spec.workspace_path:prepare_workspace(spec.workspace_path,spec.unix_user)
-                try:result = launcher.invoke(spec, request)
+                if spec.workspace_path:
+                    _workspace_phase(lambda:prepare_workspace(spec.workspace_path,spec.unix_user),
+                        "no se pudo preparar el workspace aislado","WORKSPACE_PREPARE_FAILED")
+                try:
+                    result=_workspace_phase(lambda:launcher.invoke(spec, request),
+                        "no se pudo iniciar el runtime aislado","WORKER_LAUNCH_FAILED")
                 finally:
-                    if spec.workspace_path:restore_workspace(spec.workspace_path)
+                    if spec.workspace_path:
+                        _workspace_phase(lambda:restore_workspace(spec.workspace_path),
+                            "no se pudo restaurar el workspace aislado","WORKSPACE_RESTORE_FAILED")
             response = {"version": RUNTIME_PROTOCOL_VERSION, "request_id": value.get("request_id"),
                 "worker_id": value.get("worker_id"), "ok": True, "result": result}
         except Exception as exc:

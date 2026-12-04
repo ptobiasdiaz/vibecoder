@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from vibecoder.runtime_protocol import encode_runtime
-from vibecoder.worker_launcher_service import _maintenance_path, _managed_runtime_link_is_safe, deprovision_worker, receive_frame, validate_request
+from vibecoder.errors import OperationError
+from vibecoder.worker_launcher_service import _maintenance_path, _managed_runtime_link_is_safe, _workspace_phase, deprovision_worker, receive_frame, validate_request
 
 
 class WorkerLauncherServiceTests(unittest.TestCase):
@@ -57,6 +58,13 @@ class WorkerLauncherServiceTests(unittest.TestCase):
             self.assertFalse(_managed_runtime_link_is_safe(external,uid,plugins_root=plugins,trusted_uid=uid))
             binary.chmod(0o775)
             self.assertFalse(_managed_runtime_link_is_safe(safe,uid,plugins_root=plugins,trusted_uid=uid))
+
+    def test_workspace_oserror_is_classified_without_path_disclosure(self):
+        def fail():raise OSError(16,"busy","/private/path")
+        with self.assertRaises(OperationError) as raised:
+            _workspace_phase(fail,"fallo seguro","WORKSPACE_RESTORE_FAILED")
+        self.assertEqual(raised.exception.details,{"category":"WORKSPACE_RESTORE_FAILED","errno":16})
+        self.assertNotIn("/private/path",str(raised.exception))
 
 
 if __name__ == "__main__": unittest.main()

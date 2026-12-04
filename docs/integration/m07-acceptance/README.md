@@ -2,7 +2,8 @@
 
 ## Punto de continuación
 
-Campaña `RUNNING`. La instalación limpia de `0.0.2~acceptance1` funciona bajo
+Campaña `PARTIALLY_COMPLETED`. La instalación limpia comenzó con
+`0.0.2~acceptance1` y terminó con `0.0.2~acceptance18` bajo
 systemd con esquema v9. El proyecto `ptobiasdiaz/vibecoded_breakout` quedó
 registrado como `cce80ce9-372c-5c64-b5e6-ca8cd3b1f5ce`, main como
 `7299acc5-a148-4770-a670-75a3a50636bb`, GitHub está ONLINE con la identidad
@@ -222,20 +223,46 @@ dos especialistas, ejecución, continuidad, corrección y planes sucesivos. Las
 consultas administrativas, labels, reconciliación y notificaciones no consumen
 turnos. La estimación se revisará si aparecen retries del proveedor.
 
-## Matriz
+## Matriz final
 
-| Escenario | Estado | Evidencia prevista |
-| --- | --- | --- |
-| AC-01–AC-05 | PASS | LIVE / INSPECTION |
-| AC-06 | RUNNING (respuesta natural e idempotencia demostradas; repetir inspección del repositorio con D08 corregido) | LIVE |
-| AC-07–AC-16 | PENDING | LIVE |
-| AC-17–AC-19 | PENDING | LIVE / LIVE_WITH_FAULT_INJECTION |
-| AC-20–AC-25 | PENDING | LIVE |
-| AC-26 | PENDING | LIVE / INSPECTION |
-| AC-27–AC-29 | PENDING | LIVE_WITH_FAULT_INJECTION |
-| AC-30 | PENDING | LIVE, merge humano |
-| AC-31–AC-33 | PENDING | LIVE / LIVE_WITH_FAULT_INJECTION |
-| AC-34–AC-36 | PENDING | LIVE / INSPECTION |
+| Escenario | Estado | Evidencia | Nota |
+| --- | --- | --- | --- |
+| AC-01 | PASS | LIVE | Instalación Debian limpia y reinicio. |
+| AC-02 | PASS | LIVE / INSPECTION | Estados offline/online/ready observados; PAT protegido. |
+| AC-03 | PASS | LIVE | Proyecto, main y 14 labels oficiales. |
+| AC-04 | PASS | LIVE | Dos workers Codex autenticados e independientes. |
+| AC-05 | PASS | LIVE / INSPECTION | Usuarios, hogares, sockets y launcher aislados. |
+| AC-06 | PASS | LIVE | Activación, respuesta natural e idempotencia. |
+| AC-07 | PASS con limitación | LIVE / OFFLINE | Actor autorizado real; negativos sin segunda cuenta real. |
+| AC-08 | PASS | LIVE | Plan multiagente y dos especialistas propuestos. |
+| AC-09 | PASS | LIVE | Pregunta, conformidad no autorizante, revisión y label exacta. |
+| AC-10 | PASS | LIVE | Materialización atómica e idempotente. |
+| AC-11 | BLOCKED | LIVE / OFFLINE | DAG y multiagente live; paralelismo corregido tras D12 solo probado offline. |
+| AC-12 | PASS | LIVE | Ramas y PR #6–#9 con metadatos estructurados. |
+| AC-13 | PASS | LIVE | Delegación y seguimiento al especialista. |
+| AC-14 | PASS | LIVE | Conversación serializada por agente y progreso independiente. |
+| AC-15 | PASS | LIVE | Probe real: syscall de escritura falló con filesystem read-only. |
+| AC-16 | PASS | LIVE | Reanudación nativa y reconstrucción en otro worker. |
+| AC-17 | PASS | LIVE | Retirada solicitada con ejecución real activa. |
+| AC-18 | PASS | LIVE | Mismo agente reconstruido en el segundo worker. |
+| AC-19 | PASS | LIVE_WITH_FAULT_INJECTION | Bloqueo, reinicio y limpieza idempotente. |
+| AC-20 | PASS | LIVE | Desactivación, contexto inactivo y reactivación. |
+| AC-21 | PASS | LIVE | Cancelación humana, sin revertir resultados. |
+| AC-22 | PASS | LIVE | Plan sucesivo e `issue5-t4`. |
+| AC-23 | PASS | LIVE | Corrección en PR #9 sin nueva tarea ni PR. |
+| AC-24 | PASS | LIVE | Conocimiento solo consolidado tras merge humano. |
+| AC-25 | PASS | LIVE / OFFLINE | Create/update/archive/reactivate; negativos complementados offline. |
+| AC-26 | PASS | LIVE / INSPECTION | JSON/Markdown, historial y worker retirado sin inferencia. |
+| AC-27 | PASS | LIVE_WITH_FAULT_INJECTION / OFFLINE | Reintento real y política determinista. |
+| AC-28 | PASS | LIVE_WITH_FAULT_INJECTION | UNKNOWN, fencing y reconciliación conservadora. |
+| AC-29 | PASS con limitación | LIVE_WITH_FAULT_INJECTION | Git/GitHub reales; no se cortó deliberadamente una respuesta de red real. |
+| AC-30 | PASS | LIVE | Cuatro merges humanos y cierre automático por GitHub. |
+| AC-31 | PASS | LIVE | Daemon, workers y VM reiniciados. |
+| AC-32 | PASS | LIVE | Backup y restore oficiales, v9 íntegro. |
+| AC-33 | BLOCKED | OFFLINE / LIVE | Barrera live comprobada; snapshot no precedía números/efectos remotos posteriores. |
+| AC-34 | PASS | LIVE | Último worker retirado; `STANDBY/ONLINE`. |
+| AC-35 | PASS | LIVE / INSPECTION | Acciones consumidas y proyecciones convergentes. |
+| AC-36 | PASS | INSPECTION | Cero secretos detectados en journals, residuos o UNKNOWN. |
 
 ## Auditoría previa M07.8
 
@@ -272,6 +299,49 @@ turnos. La estimación se revisará si aparecen retries del proveedor.
 - `IH-23`: merges humanos de los PR #6–#8.
 - `IH-24`: corrección humana del PR #9.
 - `IH-25`: merge humano del PR #9 y finalización del plan 2.
+- `IH-26`: comentario terminal que precisó la semántica de Issue cerrada.
+- `IH-27`: creación y activación de la Issue administrativa #10.
+- `IH-28`: aprobación del plan de actualización y archivado.
+- `IH-29`: solicitud de reactivación de `progresion`.
+- `IH-30`: aprobación del plan administrativo de reactivación.
+
+## Cierre técnico
+
+`acceptance18` (`79777acd90578d2166201967dc41cc4536ca5767f951bb852cf5587b99412532`)
+recuperó la solicitud original de la Issue #10, publicó y materializó dos planes
+administrativos. `puntuacion` conservó UUID y avanzó a revisión 2;
+`progresion` conservó UUID, fue archivado y reactivado en revisión 1. Ninguno
+creó tareas, ramas, workspaces o PR, ni modificó el contador de la Issue.
+
+La prueba técnica de sandbox ejecutó Codex 0.167 en modo `readOnly` contra un
+directorio controlado. La orden explícita de escritura llegó a Bash y terminó
+con `Read-only file system`; el archivo objetivo no existió y no hubo solicitud
+de aprobación. Los dos probes directos consumieron dos turnos reales
+adicionales; sus métricas de tokens no estaban expuestas.
+
+El backup oficial
+`backup-2026-12-04T100914.511774_0000-5141db77` se verificó con esquema v9 y
+820 ficheros. Tras reboot se preservaron agentes, planes, tareas, historial,
+workers y aprobaciones. El restore generó una barrera persistente, mantuvo el
+daemon pausado y solo se despejó después de reconciliar sin confirmaciones
+remotas pendientes. El snapshot no contenía actividad posterior de tareas, por
+lo que no satisface el caso fuerte AC-33.
+
+La retirada final de `m079-b` se bloqueó correctamente al encontrar un
+directorio `tmp` propiedad de root. Los timestamps demostraron que era el
+directorio vacío creado por el probe de sandbox, no un recurso productivo. Se
+retiró únicamente ese artefacto controlado y el procedimiento durable completó
+la limpieza: ambos workers están `RETIRED`, no existen usuarios, grupos,
+procesos ni storages privados y toda la evidencia histórica sigue disponible.
+
+Estado final: daemon y launcher activos, `STANDBY/ONLINE`, cero workers listos,
+cero leases, cero barreras y cero operaciones externas `UNKNOWN`. SQLite pasa
+`integrity_check` y `foreign_key_check`. Los sockets conservan grupos y modo
+`0660`; el secret store es `0700`. El escaneo acotado de journals no encontró
+patrones de token y no quedaron mecanismos de fault injection.
+
+La campaña no se declara completada: AC-11 carece de solapamiento live tras
+D12 y AC-33 carece del snapshot antiguo fuerte. No se inició M07.10.
 
 Las tentativas iniciales de device code que no llegaron a autorizarse se
 cancelaron y no se contabilizan como autenticaciones satisfactorias. Un turno

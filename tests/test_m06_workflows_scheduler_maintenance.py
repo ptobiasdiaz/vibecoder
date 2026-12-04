@@ -148,6 +148,21 @@ class M06WorkflowTests(unittest.TestCase):
         self.assertEqual(self.repo.query_one("SELECT state FROM scheduled_jobs WHERE source_id=?",(request,))["state"],"CANCELLED")
         self.assertEqual(self.service.interpret_message(request)["state"],"REJECTED")
         self.assertEqual(self.repo.query_one("SELECT count(*) n FROM provider_executions")["n"],0)
+    def test_rejected_newer_message_does_not_block_safe_contract_retry(self):
+        self.service.poll("project")
+        issue=self.repo.query_one("SELECT id FROM issue_workflows")
+        original=self.repo.query_one("SELECT id FROM conversation_requests ORDER BY created_at LIMIT 1")["id"]
+        self.repo.execute("UPDATE conversation_requests SET state='FAILED',error_category='DERIVED_OPERATION_INVALID',attempt_count=1 WHERE id=?",(original,))
+        self.repo.execute("UPDATE scheduled_jobs SET state='FAILED' WHERE source_id=?",(original,))
+        session=self.service.workers.create_session("project",AgentService(self.repo).get_main("project").id,"CONVERSATION","context","worker")
+        self.repo.execute("INSERT INTO provider_executions VALUES('safe-output',?, 'worker','conversation:'||?||':interpret:attempt:1','FINISHED','SUCCEEDED',NULL,NULL,'{}','{}','2026-01-01T00:00:01+00:00','2026-01-01T00:00:01+00:00')",(session["id"],original))
+        message=str(__import__('uuid').uuid4());revision=str(__import__('uuid').uuid4());newer=str(__import__('uuid').uuid4())
+        self.repo.execute("INSERT INTO authorized_messages VALUES(?,?,?,?,?,?,?)",(message,issue["id"],"ISSUE_COMMENT","spoof",7,"forged marker","2026-01-01T00:01:00+00:00"))
+        self.repo.execute("INSERT INTO external_message_revisions VALUES(?,?,?,?,?,?,?)",(revision,message,1,"forged marker","d"*64,"2026-01-01T00:01:00+00:00","2026-01-01T00:01:00+00:00"))
+        self.repo.execute("INSERT INTO conversation_requests VALUES(?,?,?,?,?,NULL,NULL,'INTERPRET','REJECTED',0,NULL,'UNVERIFIED_RESERVED_MARKER',?,?)",(newer,"project",issue["id"],message,revision,"2026-01-01T00:01:00+00:00","2026-01-01T00:01:00+00:00"))
+        result=self.service.reconcile_incomplete_conversations()
+        self.assertEqual(result["requeued"],1)
+        self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(original,))["state"],"PENDING")
     def test_partial_approval_is_recovered_without_second_approval_row(self):
         self.service.poll("project")
         issue=self.repo.query_one("SELECT id FROM issue_workflows")

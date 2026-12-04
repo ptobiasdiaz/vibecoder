@@ -208,6 +208,13 @@ rechazó sin plan ni operaciones parciales. La corrección explicita los esquema
 exactos y está cubierta por una regresión de prompt; la suite alcanza 274
 pruebas sin fallos ni omisiones.
 
+`acceptance17` (`3b5f14d16f376d924ff152e1786044cbc4cfb0aad2e875feae8ff618f9a8291d`)
+instaló el contrato corregido. La reconciliación reveló `M079-D19`: el mensaje
+falsificado posterior, aunque `REJECTED`, todavía impedía reprogramar el turno
+anterior. La selección de supersesión excluye ahora solicitudes rechazadas, de
+modo que contenido descartado no puede bloquear una orden humana válida. La
+regresión reproduce el orden live con SQLite real; la suite alcanza 275 pruebas.
+
 ## Estimación de inferencia
 
 Objetivo inicial: 12–20 turnos reales, agrupando conversación, planificación,

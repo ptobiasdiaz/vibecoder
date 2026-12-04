@@ -883,7 +883,7 @@ class WorkflowService:
         superseded=self.repository.query_all("""SELECT q.id FROM conversation_requests q
             WHERE q.state='PENDING' AND q.error_category='RECONCILED_RETRY'
             AND EXISTS(SELECT 1 FROM conversation_requests newer WHERE newer.issue_id=q.issue_id
-                AND newer.kind='INTERPRET' AND newer.created_at>q.created_at)""")
+                AND newer.kind='INTERPRET' AND newer.state<>'REJECTED' AND newer.created_at>q.created_at)""")
         for row in superseded:
             now=utc_now();self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='SUPERSEDED_BY_LATER_MESSAGE',updated_at=? WHERE id=?",(now,row["id"]))
             self.repository.execute("UPDATE scheduled_jobs SET state='CANCELLED',updated_at=? WHERE source_id=? AND state='PENDING'",(now,row["id"]))
@@ -907,7 +907,7 @@ class WorkflowService:
         retryable=self.repository.query_all("""SELECT q.id,q.project_id,q.kind,q.attempt_count FROM conversation_requests q
             WHERE ((q.state='FAILED' AND q.error_category IN ('INVALID_STRUCTURED_RESULT','DERIVED_OPERATION_INVALID')) OR q.state='UNKNOWN')
             AND NOT EXISTS(SELECT 1 FROM conversation_requests newer WHERE newer.issue_id=q.issue_id
-                AND newer.kind='INTERPRET' AND newer.created_at>q.created_at)
+                AND newer.kind='INTERPRET' AND newer.state<>'REJECTED' AND newer.created_at>q.created_at)
             AND NOT EXISTS(SELECT 1 FROM scheduled_jobs j WHERE j.source_id=q.id AND j.state IN ('PENDING','RUNNING'))
             AND EXISTS(SELECT 1 FROM provider_executions e WHERE e.idempotency_key=
                 'conversation:'||q.id||':'||CASE WHEN q.kind='INTERPRET' THEN 'interpret' ELSE 'specialist' END||':attempt:'||q.attempt_count

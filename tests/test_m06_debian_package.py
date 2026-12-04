@@ -1,5 +1,7 @@
 from __future__ import annotations
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from tools.build_deb import ACTIVE_MODULES
@@ -40,13 +42,17 @@ class DebianPackageTests(unittest.TestCase):
         self.assertLess(postinst.index("systemctl restart vibecoder-worker-launcher.service"),
                         postinst.index("systemctl restart vibecoder.service"))
     def test_final_artifact_metadata_and_contents(self):
-        artifact=ROOT/"builds/vibecoder_0.0.1_amd64.deb";self.assertTrue(artifact.is_file())
-        fields=subprocess.check_output(("dpkg-deb","-f",str(artifact),"Package","Version","Architecture"),text=True).splitlines()
-        self.assertEqual(fields,["Package: vibecoder","Version: 0.0.1","Architecture: amd64"])
-        contents=subprocess.check_output(("dpkg-deb","-c",str(artifact)),text=True)
-        for path in ("./usr/bin/vibecoder","./usr/bin/vibecoderd","./usr/bin/vibecoder-worker-launcherd","./usr/lib/systemd/system/vibecoder.service","./usr/lib/systemd/system/vibecoder-worker-launcher.service","./usr/share/vibecoder/codex-artifacts.json","./usr/share/man/man1/vibecoder.1.gz","./usr/lib/python3/dist-packages/vibecoder/migrations/0001_schema.sql"):
-            self.assertIn(path,contents)
-        self.assertNotIn("vibecoder-admin",contents);self.assertNotIn("supervisor.json",contents)
-        self.assertNotIn("./run/vibecoder/",contents)
+        with tempfile.TemporaryDirectory() as temporary:
+            artifact=Path(temporary)/"vibecoder_0.0.2_amd64.deb"
+            environment={**os.environ,"VIBECODER_PACKAGE_OUTPUT":str(artifact)}
+            subprocess.run(("python3",str(ROOT/"tools/build_deb.py")),check=True,env=environment,
+                           stdout=subprocess.DEVNULL)
+            fields=subprocess.check_output(("dpkg-deb","-f",str(artifact),"Package","Version","Architecture"),text=True).splitlines()
+            self.assertEqual(fields,["Package: vibecoder","Version: 0.0.2","Architecture: amd64"])
+            contents=subprocess.check_output(("dpkg-deb","-c",str(artifact)),text=True)
+            for path in ("./usr/bin/vibecoder","./usr/bin/vibecoderd","./usr/bin/vibecoder-worker-launcherd","./usr/lib/systemd/system/vibecoder.service","./usr/lib/systemd/system/vibecoder-worker-launcher.service","./usr/share/vibecoder/codex-artifacts.json","./usr/share/man/man1/vibecoder.1.gz","./usr/lib/python3/dist-packages/vibecoder/migrations/0009_schema.sql"):
+                self.assertIn(path,contents)
+            self.assertNotIn("vibecoder-admin",contents);self.assertNotIn("supervisor.json",contents)
+            self.assertNotIn("./run/vibecoder/",contents)
 
 if __name__=="__main__":unittest.main()

@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-PACKAGE_VERSION=os.environ.get("VIBECODER_PACKAGE_VERSION", "0.0.1")
+PACKAGE_VERSION=os.environ.get("VIBECODER_PACKAGE_VERSION", "0.0.2")
 OUTPUT=Path(os.environ.get("VIBECODER_PACKAGE_OUTPUT", str(ROOT/"builds"/f"vibecoder_{PACKAGE_VERSION}_amd64.deb")))
 CONTROL=f"""Package: vibecoder
 Version: {PACKAGE_VERSION}
@@ -66,8 +66,10 @@ def main() -> int:
         copy(ROOT/"integration/codex/codex-artifacts.json",stage/"usr/share/vibecoder/codex-artifacts.json",0o644)
         copy(ROOT/"debian/vibecoder.1",stage/"usr/share/man/man1/vibecoder.1",0o644)
         copy(ROOT/"README.md",stage/"usr/share/doc/vibecoder/README.md",0o644)
-        copy(ROOT/"docs/installation/first-run-0.0.1.md",stage/"usr/share/doc/vibecoder/first-run.md",0o644)
-        copy(ROOT/"docs/workflows/issues-to-pr-0.0.1.md",stage/"usr/share/doc/vibecoder/issues-to-pr.md",0o644)
+        copy(ROOT/"docs/tutorial.md",stage/"usr/share/doc/vibecoder/tutorial.md",0o644)
+        copy(ROOT/"docs/administration/cli-0.0.2.md",stage/"usr/share/doc/vibecoder/cli.md",0o644)
+        copy(ROOT/"docs/operations/backup-restore.md",stage/"usr/share/doc/vibecoder/backup-restore.md",0o644)
+        copy(ROOT/"docs/releases/v0.0.2.md",stage/"usr/share/doc/vibecoder/release-notes.md",0o644)
         copy(ROOT/"debian/copyright",stage/"usr/share/doc/vibecoder/copyright",0o644)
         copy(ROOT/"debian/changelog",stage/"usr/share/doc/vibecoder/changelog",0o644)
         compress(stage/"usr/share/man/man1/vibecoder.1");compress(stage/"usr/share/doc/vibecoder/changelog")

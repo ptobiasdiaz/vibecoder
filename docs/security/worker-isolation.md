@@ -48,11 +48,11 @@ uncorrelated units. Local CODEX_HOME and authentication are removed, but no
 remote credential is revoked or transferred. Any unverifiable resource leaves
 the worker DRAINING/BLOCKED with durable evidence.
 
-## Pending Debian validation
+## Debian validation
 
-M06.9 must provision real per-worker users and private directories, authorize
-the daemon to create only the fixed transient units, and demonstrate under
-systemd that workers cannot read the PAT, SQLite, the administrative socket,
-another worker's storage or an unassigned workspace. Until then these are
-implemented policy, not live-validated guarantees.
+M07.9 demonstrated the boundary on Debian Sid with real users, systemd units,
+Codex runtimes and two simultaneous workers. Workers could not read the PAT,
+SQLite, the administrative socket, another worker's storage or an unassigned
+workspace. The accepted limitation is platform scope: this evidence applies to
+the tested Debian Sid/systemd 262 environment, not every distribution.
 

@@ -114,7 +114,7 @@ class HttpGitHubWorkflowAPI:
 
     def _request(self, token: str, method: str, path: str, *, params=None, json_body=None):
         headers = {"Accept":"application/vnd.github+json","Authorization":f"Bearer {token}",
-                   "X-GitHub-Api-Version":"2022-11-28","User-Agent":"vibecoder/0.0.1"}
+                   "X-GitHub-Api-Version":"2022-11-28","User-Agent":"vibecoder/0.0.2"}
         try:
             with httpx.Client(base_url=self.api_url, headers=headers, timeout=self.timeout, transport=self.transport) as client:
                 response = client.request(method, path, params=params, json=json_body)

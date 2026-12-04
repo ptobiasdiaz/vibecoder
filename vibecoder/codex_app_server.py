@@ -62,7 +62,7 @@ class CodexAppServer:
         assert self.process.stdout is not None
         threading.Thread(target=self._read_lines, args=(self.process.stdout,), daemon=True).start()
         response = self.request("initialize", {"clientInfo": {
-            "name": "vibecoder", "title": "vibecoder Codex worker", "version": "0.0.1"},
+            "name": "vibecoder", "title": "vibecoder Codex worker", "version": "0.0.2"},
             "capabilities": {"experimentalApi": True, "requiredHumanApproval": self.approval_policy == "manual"}})
         if not isinstance(response, dict):
             raise CodexProtocolError("respuesta initialize inválida")

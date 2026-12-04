@@ -88,7 +88,7 @@ class HttpGitHubProjectAPI:
                                            "GitHub devolvió una identidad de usuario inesperada") from exc
 
     def ensure_label(self, token: str, canonical_name: str, name: str, color: str, description: str) -> Mapping[str, Any]:
-        headers={"Accept":"application/vnd.github+json","Authorization":f"Bearer {token}","X-GitHub-Api-Version":"2022-11-28","User-Agent":"vibecoder/0.0.1"};base=f"/repos/{quote(canonical_name,safe='/')}/labels";path=f"{base}/{quote(name,safe='')}"
+        headers={"Accept":"application/vnd.github+json","Authorization":f"Bearer {token}","X-GitHub-Api-Version":"2022-11-28","User-Agent":"vibecoder/0.0.2"};base=f"/repos/{quote(canonical_name,safe='/')}/labels";path=f"{base}/{quote(name,safe='')}"
         with httpx.Client(base_url=self.api_url,headers=headers,timeout=self.timeout,transport=self.transport) as client:
             response=client.get(path)
             if response.status_code==404:response=client.post(base,json={"name":name,"color":color,"description":description})
@@ -100,7 +100,7 @@ class HttpGitHubProjectAPI:
 
     def _get(self, token: str, path: str) -> Mapping[str, Any]:
         headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
-                   "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "vibecoder/0.0.1"}
+                   "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "vibecoder/0.0.2"}
         try:
             with httpx.Client(base_url=self.api_url, headers=headers, timeout=self.timeout,
                               transport=self.transport) as client:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibecoder"
-version = "0.0.1"
+version = "0.0.2"
 description = "Orquestador multiagente neutral respecto al proveedor de IA"
 requires-python = ">=3.11"
 dependencies = [

@@ -26,8 +26,8 @@ stdout; Markdown es apto para redirección a un archivo.
 
 Consultar un agente archivado está permitido. Un agente sin turnos devuelve un
 historial vacío y no inicia una inferencia. No existen comandos públicos de
-creación, modificación, archivado o eliminación: esas mutaciones se integrarán
-con planes aprobados en M07.4.
+creación, modificación, archivado o eliminación: esas mutaciones solo proceden
+de planes aprobados.
 
 Desde M07.4, `workflow status` muestra además las operaciones permanentes del
 plan, el resultado de su materialización y el agente/revisión asignados a cada
@@ -69,3 +69,46 @@ UUID y agrega `visible_number`, `visible_ref`, `canonical_branch` y
 
 El historial es privado incluso después de la redacción. Requiere acceso al
 socket administrativo y nunca accede a GitHub, `CODEX_HOME` ni consume cuota.
+
+## Catálogo público 0.0.2
+
+Las opciones globales son `--version`, `--socket PATH` y `--timeout SEGUNDOS`.
+Las consultas que admiten `--json` conservan UUID y campos de auditoría.
+
+```text
+vibecoder status [--json]
+vibecoder doctor [--json]
+vibecoder pause | resume
+vibecoder github login | status [--json]
+vibecoder project add [RUTA] [--branch RAMA] [--ignore-dirty]
+vibecoder project list [--long] [--json]
+vibecoder project status PROYECTO [--json]
+vibecoder project PROYECTO users|authorize LOGIN|deauthorize LOGIN
+vibecoder plugin list | show PLUGIN
+vibecoder worker add PLUGIN [--name NOMBRE] [--approval-policy autonomous|manual]
+vibecoder worker list [--long] [--json]
+vibecoder worker status WORKER [--json]
+vibecoder worker WORKER login|verify|logout|enable|disable
+vibecoder worker set WORKER --approval-policy autonomous|manual
+vibecoder worker remove WORKER [--json]
+vibecoder approval list [--pending] [--worker WORKER] [--json]
+vibecoder approval show|approve|deny ID [--json]
+vibecoder workflow status | poll PROYECTO [--json]
+vibecoder job list [--json]
+vibecoder attempt list [--kind PLAN|TASK] [--operation-id ID] [--json]
+vibecoder plan retry PROYECTO ISSUE [--json]
+vibecoder task retry UUID_O_ISSUE_TAREA [--json]
+vibecoder maintenance status|check|reconcile [--json]
+vibecoder maintenance reconcile-no-effect EXECUTION_ID [--json]
+vibecoder maintenance clear-barrier BARRIER_ID [--json]
+vibecoder backup create|list [--json]
+vibecoder backup verify|restore BACKUP_ID [--json]
+```
+
+`github login` y las decisiones de runtime requieren TTY. `backup create` y
+`backup restore` amplían automáticamente el timeout. `pause` no detiene los
+servicios ni elimina barreras: solo impide trabajo nuevo.
+
+Una referencia `issue25-t4` solo es inequívoca si existe un único candidato en
+los proyectos registrados. Ante colisión se rechaza la resolución; use el UUID
+que muestra `workflow status --json`.

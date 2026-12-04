@@ -1,35 +1,48 @@
-# Workflow de Issues de desarrollo
+# Workflow de GitHub Issues en vibecoder 0.0.2
 
-1. `discover` consulta Issues de un proyecto `ACTIVE`, excluye Pull Requests y el
-   bootstrap completado, y crea un workflow único por ID GitHub.
-2. `poll` registra comentarios en orden `(created_at, id)`. Comentarios propios se
-   reconocen por operaciones remotas persistidas; usuarios no autorizados no provocan
-   turnos.
-3. Un comentario ordinario o `/agent main` se dirige al principal. `/agent <id>` solo
-   admite especialistas `ACTIVE`, integrados y consistentes.
-4. Cada Issue/agente mantiene una sesión compatible con cuenta, workspace y versiones
-   de instrucciones. Una incompatibilidad crea otra sesión y conserva la anterior.
-5. El principal puede producir un bloque JSON `vibecoder-plan`; también puede cargarse
-   explícitamente mediante CLI. Solo el principal consolida el plan.
-6. El plan se valida, publica en Markdown con revisión/hash y pasa a espera.
-7. Un evento nuevo y atribuible de `status:approved`, posterior a esa publicación,
-   congela conversación, plan y snapshot de agentes.
-8. `materialize` crea una tarea `PLANNED_WORK` por ID lógico y conserva dependencias.
-   El selector general del worker siempre las ignora.
-9. M04.3 puede habilitar una tarea concreta mediante un workflow verificable. Una
-   dependencia solo se satisface tras merge confirmado; luego se preparan workspace,
-   sesión, validación, commit, rama y PR sin merge automático.
-10. M04.4 supervisa el PR. Las correcciones requieren eventos concretos, alcance
-    `IN_SCOPE` y autorización local; se publican en la misma rama.
-11. Solo un merge humano verificado marca la ejecución integrada y libera
-    dependencias. El Issue no se cierra automáticamente.
+## Conversación y acciones
 
-Un Issue cerrado antes de aprobar queda `CLOSED`; al reabrirse vuelve a `ACTIVE`. Un
-resultado Codex incierto queda bloqueado y nunca se reenvía automáticamente.
-## Ejecución continua
+Una persona autorizada activa una Issue con `vibecoder:active` y conversa en lenguaje natural. Main interpreta la intención, responde o delega a un especialista permanente. Los seguimientos pueden conservar destinatario. Las conversaciones se ejecutan en solo lectura y nunca autorizan commits, planes o cancelaciones.
 
-M04.5 puede descubrir, conversar, comprobar aprobaciones, materializar, ejecutar y
-supervisar mediante polling. Cada paso se agenda desde el estado persistido y vuelve a
-validar el workflow. Una revisión, job o lease no concede autorización. `UNKNOWN` y
-`BLOCKED` requieren reconciliación/intervención y no se seleccionan como trabajo normal.
+Las únicas labels de acción son:
 
+- `vibecoder:active`: periodo conversacional persistente; retirarla no cancela trabajo aprobado.
+- `vibecoder:approve`: consume un evento humano autorizado y aprueba exactamente la revisión publicada elegible.
+- `vibecoder:cancel`: cancela el plan vigente sin revertir resultados anteriores.
+
+Las acciones approve/cancel son incompatibles, consumibles e idempotentes. Un snapshot no autoriza. Eventos propios, no autorizados, prematuros u obsoletos no producen transiciones. Una frase como «adelante» sigue siendo texto, no aprobación.
+
+## Proyección de estado
+
+SQLite determina el estado; GitHub solo lo representa. El daemon reconcilia estas labels si alguien las modifica manualmente:
+
+| Label | Significado |
+| --- | --- |
+| `vibecoder:planning` | main elabora una propuesta |
+| `vibecoder:awaiting-approval` | revisión publicada elegible |
+| `vibecoder:queued` | trabajo aprobado pendiente |
+| `vibecoder:working` | alguna tarea ejecutándose |
+| `vibecoder:awaiting-merge` | espera integración humana |
+| `vibecoder:waiting-retry` | espera backoff persistente |
+| `vibecoder:blocked` | existe una barrera operativa |
+| `vibecoder:failed` | fallo terminal |
+| `vibecoder:cancelling` | cancelación espera operaciones previas |
+| `vibecoder:cancelled` | cancelación completada |
+| `vibecoder:completed` | todo el trabajo requerido está completado |
+
+## Planes, tareas y Git
+
+Main publica revisiones inmutables con digest, agentes, tareas, asignaciones, dependencias y criterios. Preguntas ordinarias no invalidan; una solicitud de cambio crea otra revisión. Tras `vibecoder:approve`, la materialización transaccional crea agentes/definiciones, tareas y DAG una sola vez.
+
+Cada tarea conserva UUID interno, ID local de propuesta y número visible acumulativo por Issue. Propuestas, revisiones, planes administrativos, retries y correcciones no consumen números. Los números confirmados nunca se reutilizan ni determinan dependencias.
+
+```text
+Issue #25, plan p2, tarea 4
+Referencia: issue25-t4
+Rama: vibecoder/issue25-p2-t4
+PR: issue25-t4: Objetivo aprobado
+```
+
+Tareas independientes parten del HEAD remoto verificado; dependientes heredan resultados de predecesores. Una colisión de rama se bloquea salvo que ledger, SHA, base y marcadores demuestren propiedad. No hay force-push, merge o cierre explícito automático.
+
+GitHub puede cerrar la Issue al fusionar humanamente un PR con referencia de cierre. Ese cierre no prueba que el plan esté completo: vibecoder sigue tareas pendientes y solo proyecta `completed` al satisfacer su estado real. Una Issue cerrada cuyo último plan ya terminó se desactiva conversacionalmente.

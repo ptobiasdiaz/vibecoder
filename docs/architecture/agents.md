@@ -1,57 +1,31 @@
-# Agentes, responsabilidades y sesiones (histórico, vibecoder 0.4.0)
+# Agentes permanentes en vibecoder 0.0.2
 
-> En 0.0.1 los agentes son neutrales y usan workers. Véase
-> [vibecoder-0.0.1.md](vibecoder-0.0.1.md).
+Cada proyecto tiene exactamente un `main` activo y puede tener especialistas permanentes. El UUID, identificador visible, revisiones, responsabilidades, exclusiones e historial pertenecen a vibecoder, no a un worker ni a una sesión del proveedor.
 
-## Tipos
+`main` es el único planificador oficial. Interpreta lenguaje natural, responde, delega consultas y propone operaciones sobre agentes y tareas. Un especialista responde bajo su identidad lógica y ejecuta las tareas aprobadas que se le asignen; no aprueba su propio trabajo.
 
-**Principal**: visión global, clasificación, discusión de requisitos, selección de agentes, resolución de decisiones arquitectónicas, propuestas de cambios al registro de agentes.
+## Ciclo de vida
 
-**Especializado**: memoria y conocimiento de un área, planes técnicos, documentación, consultas y supervisión del resultado. Puede preguntar a otros agentes o a humanos, pero no incorporar unilateralmente nuevos responsables al Issue.
+Las definiciones son revisiones inmutables y los estados operativos son `ACTIVE` y `ARCHIVED`. Crear, actualizar, archivar o reactivar se solicita en lenguaje natural, pero solo se materializa desde una revisión de plan exacta y aprobada por una persona. `main` no puede archivarse. El archivado no borra UUID, revisiones, historial, tareas o resultados y queda bloqueado ante trabajo o leases incompatibles.
 
-**Implementador**: sesión temporal por trabajo, modifica código y tests en worktree aislado, genera commits y participa en correcciones del PR. Su ciclo de vida puede extenderse durante toda la revisión.
+Un plan exclusivamente administrativo no crea tareas, workspaces, ramas ni PR ficticios. El conocimiento propuesto por un agente solo se vuelve oficial al integrarse humanamente en Git; no se confunde con identidad SQLite ni con historial conversacional.
 
-## Registro dinámico
+## Historial y sesiones híbridas
 
-La configuración versionada del repositorio declara identidades, rutas de documentación y responsabilidades. Un agente no se autoriza ni cambia permisos editando un comentario. Altas, cambios y retiradas del registro requieren PR y validación humana.
+El historial neutral persiste prompts observables, respuestas, herramientas, resultados, errores, métricas, lease, fencing y procedencia, con redacción previa. Los handles nativos son optimizaciones locales de un worker:
 
-M04.1 materializa esta separación mediante una identidad `Agent` estable, un registro
-de especialista con ciclo `PROPOSED/ACTIVE/SUSPENDED/RETIRED` y revisiones inmutables
-de configuración. La activación local solo acepta instrucciones ya integradas en el
-`HEAD` limpio de la rama principal. El flujo de aprobación y PR remoto se incorpora en
-M04.2/M04.3.
+1. se adquiere el lease exclusivo del agente;
+2. se selecciona neutralmente un worker compatible;
+3. se evalúa un handle local compatible;
+4. se reanuda si es válido o se reconstruye contexto determinísticamente;
+5. se ejecuta con una nueva identidad de intento.
 
-Separar identidad lógica (`backend-z80`), sesión operativa de Codex y memoria duradera
-versionada. Un thread vacío aún no es una sesión recuperable; después de un turno real
-completado puede reanudarse tras reiniciar App Server. Una sesión puede compactarse o
-reconstruirse desde documentos sin perder identidad lógica. Las sesiones pertenecen a
-una cuenta explícita, pero las credenciales pertenecen a la cuenta, no al agente.
+No se transfieren rollouts, sesiones o credenciales entre workers. La reconstrucción conserva continuidad lógica, pero no promete reproducir el estado privado interno del proveedor.
 
-## Asignación y colaboración
+La exclusión mutua es por agente: un agente no tiene dos ejecuciones simultáneas. Agentes distintos sí pueden progresar en paralelo sobre workers y workspaces independientes, respetando el DAG aprobado.
 
-El principal selecciona los especialistas que intervienen en cada Issue. Los especialistas pueden solicitar consultas técnicas, arquitectónicas o humanas. Para introducir un especialista nuevo, escalan al principal. Los especialistas pueden coordinar detalles técnicos sin involucrar continuamente al principal; cambios arquitectónicos o de alcance vuelven al principal/humano.
+## Tres fuentes distintas
 
-## Memoria
-
-Documentar arquitectura, invariantes, interfaces, decisiones, riesgos y tareas pendientes. Los planes y decisiones de un Issue se guardan en su rama de trabajo y se revisan con el PR. La compactación de sesiones no debe depender únicamente del historial de conversación.
-
-Las reglas comunes están en `AGENTS.md` y las específicas en
-`.vibecoder/agents/<agent-id>/AGENTS.md`. Seguridad del orquestador y reglas globales
-prevalecen sobre instrucciones específicas, memoria y tarea. M03.3 registra hashes de
-las instrucciones usadas y bloquea conflictos explícitos; no crea especialistas.
-M04.1 carga explícitamente el archivo específico, conserva el hash del global sin
-duplicar su texto y bloquea cualquier deriva respecto de la revisión activa.
-
-M04.2 permite consultas de planificación mediante `/agent <id>`. Cada agente conserva
-una sesión por Issue y el principal sigue siendo el único que consolida el plan. Un
-especialista no aprueba su trabajo ni adquiere permiso de implementación. La
-asignación congela revisión, cuenta e instrucciones; cualquier deriva posterior
-bloquea la materialización.
-
-M04.3 crea una sesión de implementación exclusiva por tarea. El worker solo acepta
-`PLANNED_WORK` cuando recibe un workflow autorizado en `RUNNING`; la sesión de
-coordinación nunca se reutiliza como sesión de implementación.
-
-En M04.4 el especialista puede conversar directamente en su PR. Las decisiones de
-alcance vuelven al principal. La sesión conversacional del PR permanece separada; una
-corrección compatible reutiliza exclusivamente la sesión de implementación original.
+1. **Identidad oficial:** agentes y revisiones persistidos en SQLite mediante aprobación.
+2. **Conocimiento consolidado:** documentos y código presentes en Git tras merge humano.
+3. **Historial:** evidencia neutral de conversaciones y ejecuciones, consultable aunque se retire el worker.

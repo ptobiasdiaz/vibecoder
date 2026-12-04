@@ -1,80 +1,60 @@
-# vibecoder 0.0.1
+# vibecoder 0.0.2
 
-Vibecoder es un orquestador persistente de desarrollo asistido por IA. Observa
-Issues de GitHub, genera planes inmutables, espera su aprobación humana,
-distribuye las tareas entre workers aislados y publica ramas y Pull Requests.
-Los reviews y merges siguen siendo exclusivamente humanos.
+Vibecoder es un orquestador persistente para desarrollo multiagente. Convierte conversaciones naturales en GitHub Issues en planes revisables, exige una aprobación humana exacta, ejecuta tareas con workers aislados y publica ramas y Pull Requests trazables. Los merges siguen siendo exclusivamente humanos.
 
-La versión 0.0.1 incluye:
+## Capacidades
 
-- daemon y CLI local protegida por socket Unix;
-- una identidad GitHub global mediante Fine-grained PAT;
-- registro de proyectos desde repositorios Git locales sin modificarlos;
-- autorizaciones por proyecto y filtrado de texto no autorizado;
-- plugin Codex 0.167.0 con Device Code y `CODEX_HOME` aislado;
-- workers con UID propio y políticas `autonomous` o `manual`;
-- planes aprobados por hash, DAG de tareas, scheduler y recuperación;
-- commits, ramas, PRs, correcciones de review y detección de merge humano;
-- backup/restore y paquete Debian con systemd.
-- intentos inmutables, recuperación de cuota y bases Git remotas actualizadas.
+- agentes `main` y especialistas permanentes, con definiciones versionadas;
+- historial neutral y sesiones híbridas reconstruibles entre workers;
+- planificación multiagente, DAG, paralelismo y exclusión mutua por agente;
+- conversación natural, delegación y seguimiento mediante Issues;
+- activación, aprobación y cancelación mediante labels verificables;
+- tareas numeradas acumulativamente por Issue (`issue25-t4`);
+- ramas `vibecoder/issue25-p2-t4` y PR `issue25-t4: Descripción`;
+- reintentos, fencing, `UNKNOWN`, ledger e idempotencia conservadora;
+- retirada durable de workers mediante `DRAINING` y `RETIRED`;
+- backup/restore con barreras de recuperación.
 
-`autonomous` permite a Codex leer, escribir y ejecutar tests dentro del
-sandbox asignado sin confirmaciones ordinarias. No significa acceso
-irrestricto: no concede red, privilegios, PAT GitHub, SQLite ni merge.
+SQLite es la autoridad operativa. El daemon posee la persistencia y el PAT de GitHub; la CLI solo utiliza el socket administrativo. Los workers no reciben el PAT, no abren SQLite y no comparten usuario Unix, credenciales ni `CODEX_HOME`.
 
-## Compatibilidad
+## Requisitos y compatibilidad
 
-- **Debian 13 trixie amd64:** plataforma soportada.
-- **Debian sid amd64:** validación continua sobre una fotografía concreta.
-- **Ubuntu y otras distribuciones/arquitecturas:** no validadas para 0.0.1.
-
-El paquete requiere systemd, Python 3.11 o posterior, Git y conectividad HTTPS.
+La release es `amd64`, requiere systemd, Python 3.11+, Git y HTTPS. La campaña integral se ejecutó en Debian Sid. No se afirma validación real en otras distribuciones. 0.0.2 requiere una instalación limpia: no migra datos de 0.0.1.
 
 ## Inicio rápido
 
 ```bash
-sudo apt install ./builds/vibecoder_0.0.1_amd64.deb
+sudo apt install ./vibecoder_0.0.2_amd64.deb
 sudo usermod -aG vibecoder-admin "$USER"
-# cierre la sesión Linux y vuelva a entrar
+# cerrar la sesión Linux y volver a entrar
 
+vibecoder --version
+vibecoder status
 vibecoder github login
-vibecoder worker add codex
+vibecoder worker add codex --name codex-1
 vibecoder worker codex-1 login
 vibecoder worker codex-1 verify
-
 cd ~/dev/mi-proyecto
 vibecoder project add
-vibecoder status
 ```
 
-La instalación arranca de forma segura en `STANDBY/OFFLINE`. Pasa a
-`STANDBY/ONLINE` al configurar GitHub y a `READY/ONLINE` cuando existe al menos
-un worker operativo. No existe una activación manual global.
+Una instalación nueva empieza en `STANDBY/OFFLINE`; GitHub configurado produce `STANDBY/ONLINE`, y al menos un worker `READY` permite `READY/ONLINE`.
+
+En GitHub, añada `vibecoder:active` a una Issue y converse normalmente. Una frase como «adelante» no aprueba un plan: la aprobación operativa requiere `vibecoder:approve`. `vibecoder:cancel` cancela el plan vigente sin revertir commits o merges previos.
 
 ## Documentación
 
-- [Tutorial de instalación y primer proyecto](docs/tutorial.md)
-- [Notas de versión 0.0.1](docs/releases/v0.0.1.md)
-- [Notas del fix de recuperación 0.0.1](docs/releases/v0.0.1-fix.md)
-- [Reintentos y recuperación](docs/architecture/retry-and-recovery.md)
-- [Arquitectura](docs/architecture/vibecoder-0.0.1.md)
+- [Tutorial integral](docs/tutorial.md)
 - [Instalación Debian](docs/installation/debian.md)
+- [Referencia CLI](docs/administration/cli-0.0.2.md)
 - [Fine-grained PAT](docs/github/fine-grained-pat.md)
-- [CLI](docs/administration/cli-0.0.1.md)
-- [Workflow Issues → PR](docs/workflows/issues-to-pr-0.0.1.md)
-- [Plugin Codex](docs/architecture/codex-plugin.md)
+- [Agentes](docs/architecture/agents.md)
 - [Aislamiento de workers](docs/security/worker-isolation.md)
-- [Políticas de aprobación](docs/architecture/worker-approval-policies.md)
 - [Backup y restore](docs/operations/backup-restore.md)
+- [Seguridad y diagnóstico](docs/administration/security.md)
+- [Notas de release](docs/releases/v0.0.2.md)
 - [Roadmap](docs/milestones/roadmap.md)
 
-## Limitaciones conocidas
+## Estado y limitaciones
 
-El artefacto publicado es `amd64`; no existe interfaz web ni marketplace de
-plugins. Codex 0.167.0 es la versión validada. Las operaciones `UNKNOWN`
-requieren reconciliación y nunca se reintentan a ciegas. Telegram y los canales
-alternativos de aprobación quedan fuera de 0.0.1.
-
-La línea 0.0.1 no es compatible con bases, configuración o entrypoints de
-vibecoder 0.4.0. Los documentos M00–M05 permanecen únicamente como evidencia
-histórica.
+0.0.2 superó 276 pruebas offline y una campaña real de 36 escenarios: 34 PASS y dos PASS con limitaciones aceptadas. No existe interfaz web, Telegram, merge automático ni transferencia de sesiones o credenciales entre workers. Codex 0.167.0 es la versión validada. Cualquier operación `UNKNOWN` se bloquea hasta obtener evidencia; nunca se reintenta a ciegas.

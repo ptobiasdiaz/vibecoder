@@ -1,31 +1,36 @@
-# Instalación Debian de vibecoder 0.0.1
+# Instalación Debian de vibecoder 0.0.2
 
-## Compatibilidad
+## Plataforma verificada
 
-El artefacto actual es `vibecoder_0.0.1_amd64.deb`. Debian 13 trixie amd64
-es la plataforma soportada y Debian sid amd64 se valida continuamente sobre
-versiones concretas. Requiere systemd como PID 1 y Python 3.11 o posterior.
+La campaña real verificó `vibecoder_0.0.2_amd64.deb` en Debian Sid, systemd 262 y Python 3.14. El paquete requiere Python 3.11+, systemd como PID 1, Git, certificados CA y HTTPS. Otras distribuciones y arquitecturas no están validadas para esta release.
 
-El paquete declara `python3-httpx`, `python3`, `adduser`, `ca-certificates`,
-`git` y `systemd-sysv`; APT resuelve estas dependencias desde Debian. No usa
-`pip` sobre el Python del sistema.
+## Instalación limpia obligatoria
 
-## Instalación y arranque
+0.0.2 no migra SQLite, configuración, identidades ni sesiones de 0.0.1. Antes de retirar una instalación anterior, detenga trabajo, cree un backup histórico y expórtelo cifrado. Instale 0.0.2 sobre un estado limpio.
 
 ```bash
-sudo apt install ./vibecoder_0.0.1_amd64.deb
+sudo apt install ./vibecoder_0.0.2_amd64.deb
 vibecoder --version
-sudo systemctl status vibecoder vibecoder-worker-launcher
+sudo systemctl status vibecoder.service vibecoder-worker-launcher.service
 sudo vibecoder status
 sudo vibecoder doctor
 ```
 
-El paquete crea el usuario no interactivo `vibecoder`, los grupos
-`vibecoder-admin` y `vibecoder-runtime`, habilita ambos servicios y crea los
-directorios persistentes. Sin GitHub ni workers, `STANDBY/OFFLINE` es el estado
-sano esperado.
+El resultado inicial esperado es `vibecoder 0.0.2` y `STANDBY/OFFLINE`, sin proyectos, agentes, workers, planes, tareas, leases u operaciones `UNKNOWN`.
 
-Autorice explícitamente cada administrador local:
+El paquete crea el usuario `vibecoder`, los grupos `vibecoder`, `vibecoder-admin` y `vibecoder-runtime`, habilita ambos servicios y prepara:
+
+| Ruta | Propiedad/modo | Contenido |
+| --- | --- | --- |
+| `/var/lib/vibecoder` | `vibecoder`, `0711` | SQLite y estado |
+| `/var/lib/vibecoder/secrets` | `vibecoder`, `0700` | PAT y secretos; ficheros `0600` |
+| `/var/lib/vibecoder/workers` | raíz gestionada | recursos privados por UID |
+| `/var/lib/vibecoder/workspaces` | acceso asignado | workspaces operativos |
+| `/var/lib/vibecoder/backups` | `vibecoder`, `0700` | backups sensibles |
+| `/run/vibecoder/control.sock` | grupo admin, `0660` | CLI administrativa |
+| `/run/vibecoder/worker-launch.sock` | grupo runtime, `0660` | launcher privilegiado |
+
+Autorice administradores locales explícitamente:
 
 ```bash
 sudo usermod -aG vibecoder-admin "$USER"
@@ -33,92 +38,39 @@ sudo usermod -aG vibecoder-admin "$USER"
 vibecoder status
 ```
 
-No se añaden usuarios humanos automáticamente.
-
-## Primera configuración
+## Configuración inicial
 
 ```bash
 vibecoder github login
-vibecoder worker add codex
+vibecoder worker add codex --name codex-1
 vibecoder worker codex-1 login
 vibecoder worker codex-1 verify
 cd ~/dev/proyecto
 vibecoder project add
 ```
 
-`github login` recibe el Fine-grained PAT en un prompt oculto. Codex se instala
-mediante el gestor verificado, usa Device Code bajo el UID del worker y guarda
-sus credenciales en un `CODEX_HOME` privado. Los workers Codex nuevos usan
-`autonomous`; `--approval-policy manual` conserva decisiones por acción.
+El PAT se introduce en un prompt oculto y nunca en argv. Cada worker obtiene UID, unidad transitoria, storage y `CODEX_HOME` propios.
 
-## Directorios y permisos
+## Remove, reinstalación y purga
 
-| Ruta | Acceso esperado | Finalidad |
-| --- | --- | --- |
-| `/var/lib/vibecoder` | daemon; traversal mínimo para workers | SQLite y estado |
-| `/var/lib/vibecoder/secrets` | `vibecoder`, `0700`; archivos `0600` | secretos globales |
-| `/var/lib/vibecoder/workers` | storage separado por UID | Codex homes y sesiones |
-| `/var/lib/vibecoder/workspaces` | asignación explícita | workspaces gestionados |
-| `/var/lib/vibecoder/backups` | acceso administrativo restringido | backups con secretos |
-| `/run/vibecoder/control.sock` | `vibecoder:vibecoder-admin`, `0660` | CLI administrativa |
-| `/run/vibecoder/runtime-approval.sock` | grupo runtime, `0660` | broker runtime |
-
-El daemon ejecuta como `vibecoder`. Cada worker productivo usa un UID distinto.
-El launcher root solo acepta operaciones y rutas de política fija; no es un
-shell privilegiado genérico.
-
-## systemd y logs
+`apt remove vibecoder` detiene y deshabilita servicios, pero conserva `/var/lib/vibecoder`, configuración, secretos y recursos persistentes. Una reinstalación vuelve a usar esos datos. `apt purge vibecoder` es destructivo: elimina el estado, secretos, recursos privados y cuentas gestionadas. Los backups exportados fuera de `/var/lib/vibecoder` no pertenecen al paquete.
 
 ```bash
-systemctl status vibecoder vibecoder-worker-launcher
-journalctl -u vibecoder -u vibecoder-worker-launcher --since today
+sudo apt remove vibecoder
+sudo apt install ./vibecoder_0.0.2_amd64.deb
+# solo después de conservar lo necesario:
+sudo apt purge vibecoder
 ```
 
-Las unidades aplican filesystem restringido, `NoNewPrivileges` donde procede,
-capabilities vacías y sockets Unix. Las unidades transitorias Codex no usan
-`RestrictSUIDSGID` porque systemd 262 impediría el bubblewrap interno; mantienen
-UID independiente y el resto de la frontera documentada.
-
-## Backup, actualización y eliminación
-
-Antes de una actualización material, cree y verifique un backup:
-
-```bash
-vibecoder pause
-vibecoder backup create
-vibecoder backup list
-vibecoder backup verify ID
-vibecoder resume
-sudo apt install ./vibecoder_0.0.1_amd64.deb
-```
-
-Los upgrades y reinstalaciones conservan base, proyectos, secretos y workers.
-`apt remove vibecoder` conserva los datos. `apt purge vibecoder` elimina
-explícitamente `/var/lib/vibecoder`, sus secretos y las identidades de workers;
-cree y exporte un backup antes de usarlo.
-
-Un restore crea siempre una barrera:
-
-```bash
-vibecoder pause
-vibecoder backup restore ID
-vibecoder maintenance status
-vibecoder maintenance reconcile
-vibecoder maintenance clear-barrier ID_BARRERA
-vibecoder resume
-```
-
-`resume` no elimina barreras. Los backups contienen secretos sin cifrar.
+Nunca purgue una instalación con operaciones activas o `UNKNOWN`.
 
 ## Construcción
 
-```bash
-sudo apt install build-essential debhelper dh-python pybuild-plugin-pyproject \
-  python3-all python3-setuptools python3-httpx fakeroot
-dpkg-buildpackage -us -uc -b
-dpkg-deb --info ../vibecoder_0.0.1_amd64.deb
-dpkg-deb --contents ../vibecoder_0.0.1_amd64.deb
-```
+La release se construye desde un checkout Git limpio y separado:
 
-El paquete no contiene `.git`, `.venv`, bases runtime, tokens, workspaces ni
-credenciales. Consulte el [tutorial completo](../tutorial.md).
+```bash
+VIBECODER_PACKAGE_OUTPUT=/tmp/vibecoder_0.0.2_amd64.deb \
+  python3 tools/build_deb.py
+dpkg-deb --info /tmp/vibecoder_0.0.2_amd64.deb
+dpkg-deb --contents /tmp/vibecoder_0.0.2_amd64.deb
+```

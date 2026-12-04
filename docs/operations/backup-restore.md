@@ -1,17 +1,8 @@
-# Backup y restauración en vibecoder 0.0.1
+# Backup y restauración en vibecoder 0.0.2
 
-El daemon crea backups coherentes de SQLite, secret store, configuración,
-workspaces y storages de workers. Los storages se copian mediante el launcher
-de política fija sin hacerlos legibles por el daemon durante la operación
-normal.
-
-Los backups contienen credenciales sin cifrar. Su directorio tiene permisos
-restrictivos, pero cualquier exportación debe cifrarse y custodiarse fuera de
-vibecoder.
+Los backups oficiales conservan SQLite v9, configuración, secret store, agentes, historial, planes, tareas, contadores, ledger, workspaces y storages de workers. Contienen credenciales sin cifrar: el directorio local es `0700` y cualquier exportación debe cifrarse y custodiarse como el original.
 
 ## Crear y verificar
-
-Active una pausa persistente para impedir trabajo nuevo:
 
 ```bash
 vibecoder pause
@@ -21,8 +12,7 @@ vibecoder backup verify BACKUP_ID
 vibecoder resume
 ```
 
-El manifiesto registra componentes, modos, tamaños y SHA-256, pero no valores
-de secretos. La operación rechaza ejecuciones y leases incompatibles.
+La creación rechaza ejecuciones o leases incompatibles. El manifiesto registra componentes, permisos, tamaños y SHA-256, nunca valores de secretos.
 
 ## Restaurar
 
@@ -33,30 +23,23 @@ vibecoder backup restore BACKUP_ID
 vibecoder maintenance status
 vibecoder maintenance check
 vibecoder maintenance reconcile
-```
-
-El restore usa staging y activa una barrera de recuperación. `resume` no la
-elimina. Después de comprobar SQLite, GitHub, workers y operaciones externas,
-libere únicamente la barrera identificada:
-
-```bash
 vibecoder maintenance clear-barrier BARRIER_ID
 vibecoder resume
 vibecoder doctor
 ```
 
-Nunca edite SQLite ni elimine el directorio de recuperación para sortear una
-barrera. Una operación externa o inferencia `UNKNOWN` requiere evidencia y no
-se reintenta automáticamente.
+El restore usa staging y crea siempre una barrera persistente. `resume` no la elimina. No edite SQLite ni borre ficheros para atravesar la barrera. Workers `DRAINING`/`RETIRED`, tombstones, handles históricos, numeración y operaciones `UNKNOWN` se preservan; los recursos Unix deben reconciliarse con observación.
 
-Desde esquema v8, el backup conserva retiradas DRAINING/RETIRED, fases,
-impedimentos y evidencia. Restaurar SQLite no demuestra que usuarios, systemd o
-directorios correspondan al snapshot: la pausa administrativa impide limpieza
-destructiva hasta reconciliar el entorno restaurado. Un tombstone RETIRED no
-reaprovisiona automáticamente un worker.
+## Snapshots antiguos
 
-Desde esquema v9 se conservan también `issue_task_counters`, números visibles,
-ramas y títulos canónicos. Restore mantiene su barrera activa: antes de crear
-tareas nuevas deben reconciliarse ramas/PRs que pudieran haberse publicado tras
-el snapshot. Un backup antiguo no demuestra que sus números siguientes estén
-libres y SQLite no recupera efectos externos posteriores perdidos.
+AC-33 verificó este caso real:
+
+```text
+Backup A: contador 0
+Actividad posterior: t1, t2, ramas y PR
+Backup B: contador 2 y evidencia completa
+Restore A: estado local antiguo + efectos remotos posteriores + barrera
+Restore B: UUID y números originales recuperados
+```
+
+GitHub no es una copia de SQLite. Una rama o PR puede probar un efecto remoto, pero no reconstruye necesariamente UUID, aprobaciones, digests o intentos. La ausencia de ramas tampoco prueba que nunca se asignaran números. Si las fuentes autorizadas no contienen evidencia suficiente, mantenga la barrera y restaure un backup posterior consistente; nunca invente registros ni reduzca contadores.

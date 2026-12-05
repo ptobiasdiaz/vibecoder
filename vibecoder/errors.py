@@ -25,6 +25,11 @@ class RetryDeferred(OperationError):
         super().__init__(message, details=merged)
 
 
+class WorkerUnavailableError(OperationError):
+    """No worker can be assigned before any provider effect has started."""
+    code = "WORKER_UNAVAILABLE"
+
+
 class ValidationError(CoreError):
     pass
 

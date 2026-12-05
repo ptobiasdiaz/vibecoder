@@ -12,7 +12,8 @@ from vibecoder.maintenance_v1 import MaintenanceService
 from vibecoder.scheduler_v1 import PersistentScheduler
 from vibecoder.sqlite import SQLiteRepository
 from vibecoder.workflows_v1 import WorkflowService
-from vibecoder.errors import RetryDeferred, ValidationError
+from vibecoder.errors import (RetryDeferred, ValidationError,
+                              WorkerUnavailableError)
 from vibecoder.hybrid_sessions import AgentBusyError
 
 
@@ -63,6 +64,10 @@ class Workers:
         self.last_instructions=instructions
         session=self.create_session(project_id,agent_id,purpose,"hybrid", "worker",workspace_id)
         return self.execute(session["id"],idempotency_key,instructions,**kwargs)
+
+class UnavailableWorkers(Workers):
+    def execute_agent(self, **kwargs):
+        raise WorkerUnavailableError("ningún worker disponible para asignación")
 
 class OfflineWorkflow(WorkflowService):
     def _push(self,path,branch,token): return None
@@ -294,6 +299,23 @@ class M06WorkflowTests(unittest.TestCase):
         self.assertEqual(self.repo.query_one("SELECT status FROM tasks WHERE id=?",(task["id"],))["status"],"BLOCKED")
         self.assertEqual(self.repo.query_one("SELECT state FROM scheduled_jobs WHERE id=?",(job["id"],))["state"],"FAILED")
         self.assertEqual(self.repo.query_one("SELECT count(*) n FROM recovery_barriers")["n"],0)
+
+    def test_worker_contention_returns_task_to_pending_for_fresh_attempt(self):
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");plan=self.service.generate_plan(issue["id"]);self.service.approve_plan(issue["id"],plan["canonical_hash"],7,"approval")
+        base=Path(self.temp.name)/"state"/"workspaces"/"project";base.mkdir(parents=True)
+        subprocess.run(("git","init","-b","main",str(base)),check=True,stdout=subprocess.DEVNULL)
+        (base/"README.md").write_text("demo\n");subprocess.run(("git","-C",str(base),"add","README.md"),check=True);subprocess.run(("git","-C",str(base),"-c","user.name=test","-c","user.email=test@example.invalid","commit","-m","initial"),check=True,stdout=subprocess.DEVNULL)
+        sha=subprocess.check_output(("git","-C",str(base),"rev-parse","HEAD"),text=True).strip();self.repo.execute("UPDATE projects SET remote_sha=? WHERE id='project'",(sha,));self.repo.execute("INSERT INTO workspaces VALUES('base','project','PROJECT',?,'main',?,'READY',?,?)",(str(base),sha,"2026-01-01T00:00:00+00:00","2026-01-01T00:00:00+00:00"))
+        task=self.repo.query_one("SELECT id FROM tasks");available=self.service.workers;self.service.workers=UnavailableWorkers(self.repo)
+        with self.assertRaises(RetryDeferred):self.service.execute_task(task["id"])
+        self.assertEqual(self.repo.query_one("SELECT status FROM tasks WHERE id=?",(task["id"],))["status"],"PENDING")
+        self.assertEqual(self.repo.query_one("SELECT status FROM task_runs WHERE task_id=?",(task["id"],))["status"],"FAILED")
+        first=self.repo.query_one("SELECT attempt_number,status,failure_class,error_category,provider_execution_id FROM workflow_attempts WHERE operation_id=?",(task["id"],))
+        self.assertEqual(first,{"attempt_number":1,"status":"FAILED","failure_class":"TRANSIENT","error_category":"WORKER_UNAVAILABLE","provider_execution_id":None})
+        self.service.workers=available;run=self.service.execute_task(task["id"])
+        self.assertEqual(run["status"],"SUCCEEDED")
+        attempts=self.repo.query_all("SELECT attempt_number,status FROM workflow_attempts WHERE operation_id=? ORDER BY attempt_number",(task["id"],))
+        self.assertEqual(attempts,[{"attempt_number":1,"status":"FAILED"},{"attempt_number":2,"status":"SUCCEEDED"}])
 
     def test_scheduler_cycle_recovers_poll_lease_that_expires_after_startup(self):
         now="2000-01-01T00:00:00+00:00"

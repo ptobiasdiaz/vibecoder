@@ -15,7 +15,9 @@ from typing import Any, Mapping, Protocol
 from .domain import (ExecutionOutcome, ExecutionState,
                      PluginCapability, ProviderExecution, ProviderSession,
                      ProviderSessionStatus, Worker, WorkerStatus)
-from .errors import ConflictError, InvalidTransition, NotFoundError, OperationError, ValidationError
+from .errors import (ConflictError, InvalidTransition, NotFoundError,
+                     OperationError, ValidationError,
+                     WorkerUnavailableError)
 from .github_identity import utc_now
 from .history import HistoryService
 from .hybrid_sessions import (AgentLeaseService, ContextReconstructor,
@@ -425,6 +427,10 @@ class WorkerService:
                     last_assignment_error = exc
             else:
                 raise last_assignment_error or ConflictError("ningún worker disponible para asignación")
+        except ConflictError as exc:
+            leases.finish(str(lease["id"]), token, generation, outcome="FAILED",
+                          reason="WORKER_SELECTION_FAILED")
+            raise WorkerUnavailableError("ningún worker disponible para asignación") from exc
         except Exception:
             leases.finish(str(lease["id"]), token, generation, outcome="FAILED",
                           reason="WORKER_SELECTION_FAILED")

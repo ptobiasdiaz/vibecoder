@@ -13,7 +13,8 @@ from vibecoder.agent_service import AgentService
 from vibecoder.control_service import AuthorizationError, ControlService, LocalAuthorizer, PeerIdentity
 from vibecoder.domain import (ExecutionOutcome, PluginCapability,
                               WorkerStatus)
-from vibecoder.errors import ConflictError, OperationError
+from vibecoder.errors import (ConflictError, OperationError,
+                              WorkerUnavailableError)
 from vibecoder.plugin_registry import PluginRegistry
 from vibecoder.sqlite import SQLiteRepository
 from vibecoder.runtime_approval_server import _assert_execution_fence
@@ -197,7 +198,7 @@ class PluginWorkerTests(unittest.TestCase):
 
     def test_failed_neutral_selection_releases_reservation(self):
         worker=self.add(); agent=self.seed_project_agent(); self.workers.disable(worker["id"],"test")
-        with self.assertRaises(ConflictError):
+        with self.assertRaises(WorkerUnavailableError):
             self.workers.execute_agent(agent_id=agent.id,project_id="p",purpose="PLAN",
                 idempotency_key="no-worker",instructions="x")
         lease=self.db.query_one("SELECT status,release_reason FROM agent_execution_leases WHERE agent_id=?",(agent.id,))

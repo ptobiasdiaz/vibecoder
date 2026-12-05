@@ -23,7 +23,8 @@ import httpx
 
 from .agent_service import AgentService
 from .conversation import ConversationContract, safe_response
-from .errors import ConflictError, NotFoundError, OperationError, RetryDeferred, ValidationError
+from .errors import (ConflictError, NotFoundError, OperationError,
+                     RetryDeferred, ValidationError, WorkerUnavailableError)
 from .github_identity import GitHubVerificationError, GitHubFailureCategory, utc_now
 from .github_labels import BY_NAME, LABELS, STATE_LABELS, aggregate_plan_state
 from .multi_agent_plans import MultiAgentPlanService, canonical_json
@@ -550,11 +551,22 @@ class WorkflowService:
                 "No alteres el plan ni tus responsabilidades oficiales. Puedes proponer conocimiento técnico en Git dentro del alcance; "
                 "solo un merge humano lo consolida. Trabaja en el workspace asignado. No uses GitHub, no hagas push ni merge.")
         self.repository.execute("UPDATE task_runs SET workspace_id=?,status='RUNNING',updated_at=? WHERE id=?",(workspace_id,utc_now(),run_id));self.repository.execute("UPDATE workflow_attempts SET workspace_id=?,updated_at=? WHERE id=?",(workspace_id,utc_now(),attempt["id"]));self.repository.execute("UPDATE tasks SET status='RUNNING',updated_at=? WHERE id=?",(utc_now(),task_id))
-        execution=self.workers.execute_agent(agent_id=str(task["agent_id"]),project_id=str(task["project_id"]),purpose="TASK",
-            idempotency_key=f"task:{task_id}:attempt:{attempt['attempt_number']}",instructions=prompt,workspace_id=workspace_id,
-            history_context={"conversation_key":f"task:{task_id}","operation_type":"TASK",
-                "issue_number":int(task["issue_number"]),"plan_revision_id":str(task["plan_revision_id"]),
-                "task_id":task_id,"attempt_id":str(attempt["id"])})
+        try:
+            execution=self.workers.execute_agent(agent_id=str(task["agent_id"]),project_id=str(task["project_id"]),purpose="TASK",
+                idempotency_key=f"task:{task_id}:attempt:{attempt['attempt_number']}",instructions=prompt,workspace_id=workspace_id,
+                history_context={"conversation_key":f"task:{task_id}","operation_type":"TASK",
+                    "issue_number":int(task["issue_number"]),"plan_revision_id":str(task["plan_revision_id"]),
+                    "task_id":task_id,"attempt_id":str(attempt["id"])})
+        except WorkerUnavailableError as exc:
+            # Selection failed before a provider execution or remote effect
+            # existed. Close this immutable attempt and return the logical task
+            # to PENDING so the scheduler can allocate a fresh attempt later.
+            failed=utc_now();self._finish_attempt(attempt,"FAILED","TRANSIENT","WORKER_UNAVAILABLE")
+            self.repository.execute("UPDATE task_runs SET status='FAILED',updated_at=? WHERE id=?",(failed,run_id))
+            self.repository.execute("UPDATE tasks SET status='PENDING',updated_at=? WHERE id=?",(failed,task_id))
+            next_retry=(datetime.now(timezone.utc)+timedelta(seconds=5)).isoformat()
+            raise RetryDeferred("no hay capacidad de worker disponible",next_retry_at=next_retry,
+                                details={"operation":"TASK","task_id":task_id}) from exc
         session_id=execution["session_id"]
         self.repository.execute("UPDATE task_runs SET session_id=?,execution_id=?,updated_at=? WHERE id=?",(session_id,execution["id"],utc_now(),run_id))
         self.repository.execute("UPDATE workflow_attempts SET session_id=?,provider_execution_id=?,updated_at=? WHERE id=?",(session_id,execution["id"],utc_now(),attempt["id"]))

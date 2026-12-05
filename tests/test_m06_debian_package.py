@@ -41,6 +41,9 @@ class DebianPackageTests(unittest.TestCase):
         self.assertIn("systemctl restart vibecoder-worker-launcher.service",postinst)
         self.assertLess(postinst.index("systemctl restart vibecoder-worker-launcher.service"),
                         postinst.index("systemctl restart vibecoder.service"))
+        postrm=(ROOT/"debian/postrm").read_text()
+        self.assertIn("/usr/lib/python3/dist-packages/vibecoder",postrm)
+        self.assertIn("-name __pycache__",postrm)
     def test_final_artifact_metadata_and_contents(self):
         with tempfile.TemporaryDirectory() as temporary:
             artifact=Path(temporary)/"vibecoder_0.0.2_amd64.deb"

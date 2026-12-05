@@ -4,6 +4,12 @@ set -e
 # remove/reinstall preserves all state. Purge is the explicit destructive path.
 if [ "$1" = purge ]; then
     rm -rf -- /var/lib/vibecoder
+    # Bytecode is generated at runtime and therefore is not tracked by dpkg.
+    # Remove only caches below the fixed package-owned module root so purge
+    # does not leave executable remnants or expand to administrator paths.
+    find /usr/lib/python3/dist-packages/vibecoder -type d -name __pycache__ \
+        -prune -exec rm -rf -- {} + 2>/dev/null || true
+    rmdir /usr/lib/python3/dist-packages/vibecoder 2>/dev/null || true
     getent passwd | while IFS=: read -r account _; do
         case "$account" in vibecoder-w-????????????) userdel "$account" >/dev/null 2>&1 || true;; esac
     done

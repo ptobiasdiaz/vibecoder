@@ -1,4 +1,4 @@
-# Plugin Codex de vibecoder 0.0.1
+# Plugin Codex de vibecoder 0.0.2
 
 Codex 0.167.0 admite dos políticas persistentes. `autonomous` aplica
 `approvalPolicy=never` y `workspaceWrite` sin red a cada thread y turno;

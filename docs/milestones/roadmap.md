@@ -47,14 +47,14 @@ como optimización posterior a una selección de worker sin afinidad.
 | M07.0 | Auditoría y viabilidad técnica; aprobación de ADR-0033 | Completado |
 | M07.1 | Modelo de dominio y persistencia de agentes | Completado |
 | M07.2 | Historial conversacional neutral, exportación y CLI | Completado |
-| M07.3 | Reconstrucción de contexto, sesiones híbridas e independencia de workers | Completado offline |
-| M07.4 | Planificación multiagente, ciclo de vida y conocimiento | Completado offline |
-| M07.5 | Conversación natural mediante GitHub Issues | Completado offline |
-| M07.6 | Labels, aprobación, cancelación y reconciliación | Completado offline |
-| M07.7 | Eliminación diferida de workers | Completado offline; aceptación systemd en M07.9 |
-| M07.8 | Nomenclatura de PRs y numeración acumulativa de tareas | Completado offline; publicación real pendiente de M07.9 |
+| M07.3 | Reconstrucción de contexto, sesiones híbridas e independencia de workers | Completado |
+| M07.4 | Planificación multiagente, ciclo de vida y conocimiento | Completado |
+| M07.5 | Conversación natural mediante GitHub Issues | Completado |
+| M07.6 | Labels, aprobación, cancelación y reconciliación | Completado |
+| M07.7 | Eliminación diferida de workers | Completado |
+| M07.8 | Nomenclatura de PRs y numeración acumulativa de tareas | Completado |
 | M07.9 | Única campaña de validación integral manual de 0.0.2 | Completado; 34 PASS y 2 PASS con limitaciones aceptadas |
-| M07.10 | Documentación, paquete Debian y release 0.0.2 | Pendiente |
+| M07.10 | Documentación, paquete Debian y release 0.0.2 | Completado; release local preparada, publicación remota pendiente |
 
 ## Metodología M07
 

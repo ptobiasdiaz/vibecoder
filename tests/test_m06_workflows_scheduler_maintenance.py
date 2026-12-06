@@ -4,6 +4,8 @@ import tempfile
 import unittest
 import subprocess
 import threading
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from vibecoder.agent_service import AgentService
@@ -344,6 +346,33 @@ class M06WorkflowTests(unittest.TestCase):
         [thread.start() for thread in threads];[thread.join(timeout=5) for thread in threads]
         self.assertEqual(set(started),{"task-1","task-2"})
         self.assertEqual([result["state"] for result in results].count("COMPLETED"),2)
+
+    def test_running_job_heartbeat_prevents_false_expiry_and_recovery_barrier(self):
+        now="2026-01-01T00:00:00+00:00"
+        self.repo.execute("INSERT INTO scheduled_jobs VALUES('long-job','project','EXECUTE_TASK','task','task-long','PENDING',20,?,0,'long-key',?,?)",(now,now,now))
+        started=threading.Event();release=threading.Event();result=[]
+        class BlockingWorkflow:
+            def execute_task(inner,task_id):
+                started.set();release.wait(timeout=5);return {"task_id":task_id}
+        def run():
+            repo=SQLiteRepository(self.repo.path)
+            try:result.append(PersistentScheduler(repo,BlockingWorkflow(),lease_seconds=1).cycle())
+            finally:repo.close()
+        thread=threading.Thread(target=run);thread.start();self.assertTrue(started.wait(timeout=2))
+        initial=self.repo.query_one("SELECT heartbeat_at,expires_at FROM job_leases WHERE job_id='long-job'")
+        deadline=time.monotonic()+2
+        renewed=initial
+        while renewed["heartbeat_at"]==initial["heartbeat_at"] and time.monotonic()<deadline:
+            threading.Event().wait(0.02)
+            renewed=self.repo.query_one("SELECT heartbeat_at,expires_at FROM job_leases WHERE job_id='long-job'")
+        self.assertNotEqual(renewed["heartbeat_at"],initial["heartbeat_at"])
+        after_original=(datetime.fromisoformat(initial["expires_at"])+timedelta(milliseconds=1)).isoformat()
+        recovering=PersistentScheduler(self.repo,BlockingWorkflow(),runner_id="other-runner",lease_seconds=1)
+        self.assertEqual(recovering._recover_expired_jobs(after_original),0)
+        self.assertEqual(self.repo.query_one("SELECT state FROM scheduled_jobs WHERE id='long-job'")["state"],"RUNNING")
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM recovery_barriers")["n"],0)
+        release.set();thread.join(timeout=3)
+        self.assertEqual(result[0]["state"],"COMPLETED")
 
     def test_independent_scheduler_runners_serialize_polling_per_project(self):
         now="2026-01-01T00:00:00+00:00"

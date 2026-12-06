@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from threading import Event, Thread
 from typing import Any
 
 from .github_identity import utc_now
@@ -69,6 +70,7 @@ class PersistentScheduler:
         if self._blocked(): return None
         self.ensure_poll_jobs(); job=self._claim()
         if not job:return None
+        heartbeat_stop, heartbeat_thread = self._start_lease_heartbeat(job)
         try:
             result=self._dispatch(job)
         except AgentBusyError as exc:
@@ -96,6 +98,9 @@ class PersistentScheduler:
             else:
                 self._finish(job,"FAILED",type(exc).__name__);state="FAILED"
             return {"job_id":job["id"],"state":state,"error":type(exc).__name__}
+        finally:
+            heartbeat_stop.set()
+            heartbeat_thread.join(timeout=max(1.0, self.lease_seconds / 3))
         self._finish(job,"COMPLETED",None)
         if job["kind"]=="POLL_PROJECT":
             # Recurring polling is a new job, never mutation of a completed one.
@@ -134,7 +139,38 @@ class PersistentScheduler:
             if not row:return None
             self.repository.execute("UPDATE scheduled_jobs SET state='RUNNING',attempts=attempts+1,updated_at=? WHERE id=?",(now,row["id"]))
             self.repository.execute("INSERT INTO job_leases VALUES(?,?,?,?,?,?)",(row["id"],self.runner_id,token,now,now,expires))
-        return row
+        return {**row,"lease_token":token}
+
+    def _start_lease_heartbeat(self, job: dict[str, Any]) -> tuple[Event, Thread]:
+        """Keep a claimed job live while dispatch performs blocking I/O.
+
+        Scheduler runners use independent SQLite connections.  Without this
+        heartbeat, a second runner can mistake a healthy provider execution
+        for a crashed runner as soon as the initial lease expires.
+        """
+        stop = Event()
+        interval = max(0.1, self.lease_seconds / 3)
+
+        def heartbeat() -> None:
+            repository = SQLiteRepository(self.repository.path)
+            try:
+                while not stop.wait(interval):
+                    now = utc_now()
+                    expires = (datetime.now(timezone.utc)+timedelta(seconds=self.lease_seconds)).isoformat()
+                    cursor = repository.connection.execute(
+                        """UPDATE job_leases SET heartbeat_at=?,expires_at=?
+                           WHERE job_id=? AND runner_id=? AND lease_token=?
+                           AND EXISTS(SELECT 1 FROM scheduled_jobs
+                                      WHERE id=? AND state='RUNNING')""",
+                        (now,expires,job["id"],self.runner_id,job["lease_token"],job["id"]))
+                    if cursor.rowcount != 1:
+                        return
+            finally:
+                repository.close()
+
+        thread = Thread(target=heartbeat,name=f"job-heartbeat-{job['id']}",daemon=True)
+        thread.start()
+        return stop,thread
 
     def _dispatch(self,job):
         if job["kind"]=="POLL_PROJECT":return self.workflows.poll(str(job["project_id"]))

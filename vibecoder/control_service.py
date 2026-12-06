@@ -13,6 +13,7 @@ from .agent_service import AgentService
 from .history import HistoryService
 from .operational import derive_operational_state
 from .sqlite import SQLiteRepository
+from .recovery import RecoveryService
 if TYPE_CHECKING:
     from .approvals import RuntimeApprovalService
     from .github_identity import GitHubIdentityService
@@ -78,10 +79,13 @@ class ControlService:
         self.workers = workers
         self.approvals = approvals
         self.scheduler, self.maintenance = scheduler, maintenance
+        self.recovery = RecoveryService(repository, scheduler=scheduler, workers=workers)
         self.MUTATING_OPERATIONS = self.MUTATING_OPERATIONS | frozenset(
             {"worker.add", "worker.remove", "worker.set-policy", "worker.enable", "worker.disable", "worker.login", "worker.login-status", "worker.login-cancel", "worker.logout", "worker.verify",
              "approval.approve", "approval.deny", "workflow.poll", "maintenance.reconcile",
              "plan.retry", "task.retry", "maintenance.clear-barrier", "maintenance.reconcile-no-effect",
+             "task.inspect", "task.reconcile", "task.resolve", "session.inspect", "session.reconcile", "session.resolve",
+             "recovery.list", "recovery.show",
              "backup.create", "backup.restore"})
         self._ensure_installation()
 
@@ -129,6 +133,17 @@ class ControlService:
             if set(arguments) != {"project","issue"} or not isinstance(arguments.get("project"),str) or not isinstance(arguments.get("issue"),int): raise ValueError("plan.retry requiere project e issue")
         elif operation == "task.retry":
             if set(arguments) != {"task"} or not isinstance(arguments.get("task"),str): raise ValueError("task.retry requiere task")
+        elif operation in {"task.inspect", "task.reconcile"}:
+            if set(arguments) != {"task"} or not isinstance(arguments.get("task"),str): raise ValueError(f"{operation} requiere task")
+        elif operation == "task.resolve":
+            if set(arguments) != {"task","resolution","reason","request_key"} or not all(isinstance(arguments.get(k),str) for k in ("task","resolution","reason","request_key")): raise ValueError("task.resolve requiere task, resolution, reason y request_key")
+        elif operation in {"session.inspect", "session.reconcile", "session.resolve"}:
+            expected={"session"} if operation=="session.inspect" else ({"session","request_key"} if operation=="session.reconcile" else {"session","reason","request_key"})
+            if set(arguments)!=expected or not all(isinstance(arguments.get(k),str) for k in expected): raise ValueError(f"argumentos de {operation} no válidos")
+        elif operation == "recovery.list":
+            if set(arguments)-{"task"} or (arguments.get("task") is not None and not isinstance(arguments["task"],str)): raise ValueError("argumentos de recovery.list no válidos")
+        elif operation == "recovery.show":
+            if set(arguments)!={"resolution"} or not isinstance(arguments.get("resolution"),str): raise ValueError("recovery.show requiere resolution")
         elif operation == "attempt.list":
             if set(arguments)-{"kind","operation_id"} or (arguments.get("kind") is not None and not isinstance(arguments["kind"],str)) or (arguments.get("operation_id") is not None and not isinstance(arguments["operation_id"],str)): raise ValueError("argumentos de attempt.list no válidos")
         elif operation == "agent.list":
@@ -245,6 +260,23 @@ class ControlService:
             return self.scheduler.workflows.retry_plan(str(arguments["project"]),int(arguments["issue"]),peer.actor)
         if operation == "task.retry":
             return self.scheduler.workflows.retry_task(str(arguments["task"]),peer.actor)
+        if operation == "task.inspect":
+            return self.recovery.inspect_task(str(arguments["task"]))
+        if operation == "task.reconcile":
+            return self.recovery.reconcile_task(str(arguments["task"]),peer.actor)
+        if operation == "task.resolve":
+            return self.recovery.resolve_task(str(arguments["task"]),str(arguments["resolution"]),
+                str(arguments["reason"]),peer.actor,str(arguments["request_key"]))
+        if operation == "session.inspect":
+            return self.recovery.inspect_session(str(arguments["session"]))
+        if operation == "session.reconcile":
+            return self.recovery.reconcile_session(str(arguments["session"]),peer.actor,str(arguments["request_key"]))
+        if operation == "session.resolve":
+            return self.recovery.resolve_session(str(arguments["session"]),str(arguments["reason"]),peer.actor,str(arguments["request_key"]))
+        if operation == "recovery.list":
+            return self.recovery.list_resolutions(task_id=arguments.get("task"))
+        if operation == "recovery.show":
+            return self.recovery.get_resolution(str(arguments["resolution"]))
         if operation == "attempt.list":
             return {"attempts":self.scheduler.workflows.attempts(arguments.get("kind"),arguments.get("operation_id"))}
         if operation.startswith("agent."):

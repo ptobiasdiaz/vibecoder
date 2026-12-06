@@ -29,3 +29,11 @@ La exclusión mutua es por agente: un agente no tiene dos ejecuciones simultáne
 1. **Identidad oficial:** agentes y revisiones persistidos en SQLite mediante aprobación.
 2. **Conocimiento consolidado:** documentos y código presentes en Git tras merge humano.
 3. **Historial:** evidencia neutral de conversaciones y ejecuciones, consultable aunque se retire el worker.
+## Sesiones inciertas y retirada
+
+Schema v10 permite inspeccionar y reconciliar una sesión pre-proveedor
+demostrable. La reconciliación invalida sus handles y fencing; nunca transfiere
+rollouts ni credenciales. Resolver una sesión solo elimina ese impedimento: un
+worker DRAINING continúa bloqueado mientras queden otras sesiones, ejecuciones,
+leases, aprobaciones u operaciones inciertas. La limpieza sigue perteneciendo a
+la máquina durable de retirada.

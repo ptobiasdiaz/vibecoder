@@ -138,6 +138,12 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("plan_args", nargs="+"); plan.add_argument("--json", action="store_true", dest="as_json")
     task = commands.add_parser("task", help="recupera tareas fallidas")
     task.add_argument("task_args", nargs="+"); task.add_argument("--json", action="store_true", dest="as_json")
+    task.add_argument("--resolution", choices=("retry","fail","cancel")); task.add_argument("--reason")
+    task.add_argument("--request-key"); task.add_argument("--yes", action="store_true")
+    session = commands.add_parser("session", help="inspecciona y reconcilia sesiones inciertas")
+    session.add_argument("session_args", nargs="+"); session.add_argument("--reason"); session.add_argument("--request-key"); session.add_argument("--yes",action="store_true"); session.add_argument("--json", action="store_true", dest="as_json")
+    recovery = commands.add_parser("recovery", help="consulta auditoría de recuperación")
+    recovery.add_argument("recovery_args", nargs="+"); recovery.add_argument("--task"); recovery.add_argument("--json", action="store_true", dest="as_json")
     attempt = commands.add_parser("attempt", help="consulta intentos inmutables")
     attempt.add_argument("attempt_args", nargs="+"); attempt.add_argument("--kind", choices=("PLAN","TASK")); attempt.add_argument("--operation-id"); attempt.add_argument("--json", action="store_true", dest="as_json")
     agent = commands.add_parser("agent", help="consulta agentes e historial local")
@@ -310,7 +316,7 @@ def _print_approval(args: argparse.Namespace, result: Mapping[str, Any]) -> None
             print("  Detalles: " + json.dumps(item["details"], ensure_ascii=False, sort_keys=True))
             print("  Decisiones: " + ", ".join(item["allowed_decisions"]))
 
-def _generic_request(command: str, values: list[str]) -> tuple[str, dict[str, Any]]:
+def _generic_request(command: str, values: list[str], args: argparse.Namespace | None = None) -> tuple[str, dict[str, Any]]:
     if command == "workflow" and values == ["status"]: return "workflow.status", {}
     if command == "workflow" and len(values)==2 and values[0]=="poll": return "workflow.poll", {"project":values[1]}
     if command == "job" and values == ["list"]: return "job.list", {}
@@ -323,7 +329,20 @@ def _generic_request(command: str, values: list[str]) -> tuple[str, dict[str, An
         try: issue=int(values[2])
         except ValueError as exc: raise RuntimeError("ISSUE debe ser un número") from exc
         return "plan.retry", {"project":values[1],"issue":issue}
-    if command == "task" and len(values)==2 and values[0]=="retry": return "task.retry", {"task":values[1]}
+    if command == "task" and len(values)==2 and values[0] in {"retry","inspect","reconcile"}: return f"task.{values[0]}", {"task":values[1]}
+    if command == "task" and len(values)==2 and values[0]=="resolve":
+        if args is None or not args.resolution or not args.reason: raise RuntimeError("task resolve requiere --resolution y --reason")
+        return "task.resolve", {"task":values[1],"resolution":args.resolution,"reason":args.reason,
+            "request_key":args.request_key or str(uuid.uuid4())}
+    if command == "session" and len(values)==2 and values[0] in {"inspect","reconcile","resolve"}:
+        result={"session":values[1]}
+        if values[0] in {"reconcile","resolve"}:result["request_key"]=(args.request_key if args else None) or str(uuid.uuid4())
+        if values[0]=="resolve":
+            if args is None or not args.reason:raise RuntimeError("session resolve requiere --reason")
+            result["reason"]=args.reason
+        return f"session.{values[0]}",result
+    if command == "recovery" and values==["list"]: return "recovery.list",{"task":args.task if args else None}
+    if command == "recovery" and len(values)==2 and values[0]=="show": return "recovery.show",{"resolution":values[1]}
     if command == "attempt" and values==["list"]: return "attempt.list", {}
     raise RuntimeError(f"acción de {command} no válida")
 
@@ -405,9 +424,20 @@ def main(argv: list[str] | None = None) -> int:
             operation, arguments = _worker_request(args)
         elif args.command == "agent":
             operation, arguments = _agent_request(args)
-        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt"}:
-            operation, arguments = _generic_request(args.command, getattr(args, f"{args.command}_args"))
+        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery"}:
+            operation, arguments = _generic_request(args.command, getattr(args, f"{args.command}_args"), args)
             if args.command == "attempt": arguments={"kind":args.kind,"operation_id":args.operation_id}
+            if operation == "task.resolve" and not args.yes:
+                if not sys.stdin.isatty(): raise RuntimeError("task resolve requiere --yes en modo no interactivo")
+                preview=client.request("task.inspect",{"task":arguments["task"]})
+                print(json.dumps(preview,ensure_ascii=False,indent=2,sort_keys=True))
+                scope="CANCELAR PLAN" if arguments["resolution"]=="cancel" else arguments["resolution"].upper()
+                if input(f"Escriba {scope} para confirmar: ").strip()!=scope: raise RuntimeError("resolución cancelada")
+            if operation == "session.resolve" and not args.yes:
+                if not sys.stdin.isatty():raise RuntimeError("session resolve requiere --yes en modo no interactivo")
+                preview=client.request("session.inspect",{"session":arguments["session"]})
+                print(json.dumps(preview,ensure_ascii=False,indent=2,sort_keys=True))
+                if input("Escriba INVALIDAR SESION para confirmar: ").strip()!="INVALIDAR SESION":raise RuntimeError("resolución cancelada")
             if operation in {"backup.create", "backup.restore"}:
                 client.timeout = max(client.timeout, 1810.0)
         result = client.request(operation, arguments)
@@ -449,12 +479,14 @@ def main(argv: list[str] | None = None) -> int:
             _print_approval(args, result)
         elif args.command == "agent":
             _print_agent(args, result)
-        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt"}:
+        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery"}:
             print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
         elif args.command == "pause":
             print("Pausa administrativa activa" if result["changed"] else "La pausa ya estaba activa")
         else:
             print("Pausa administrativa desactivada" if result["changed"] else "No había una pausa activa")
+        if isinstance(result, Mapping) and (result.get("status") == "REJECTED" or result.get("result") == "UNCHANGED_UNKNOWN"):
+            return 6
         return 0
     except DaemonPermissionDenied as exc:
         print(f"autorización: {exc}", file=sys.stderr)

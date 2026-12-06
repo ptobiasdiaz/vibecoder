@@ -78,7 +78,7 @@ no iniciada.
 | Milestone | Scope | State |
 |---|---|---|
 | M08.0 | Auditoría DF02-01–07, hotfix, diseño, ADR y aceptación | Completado |
-| M08.1 | Inspección, reconciliación y resolución administrativa controlada de UNKNOWN | Pendiente |
+| M08.1 | Inspección, reconciliación y resolución administrativa controlada de UNKNOWN | Completado offline |
 | M08.2 | Capacidad, clasificación, backoff y consolidación del scheduler | Pendiente |
 | M08.3 | Validación/corrección de planes y capacidades de tareas 0.0.2 | Pendiente |
 | M08.4 | Renderizado Markdown y Unicode | Pendiente |

@@ -40,6 +40,7 @@ journalctl -u vibecoder -u vibecoder-worker-launcher --since today
 | Worker `DRAINING` | Consulte `worker status`; ejecuciones/UNKNOWN/propiedad incierta impiden la limpieza. |
 | Sesión `UNKNOWN` | Ausencia de referencia no prueba ausencia de inicio; conserve recursos si no hay evidencia concluyente. |
 | Barrera de recovery | Reconcile estado local/remoto y despeje solo el ID concreto; `resume` no la elimina. |
+| Resolución administrativa UNKNOWN | Use `task/session inspect`; requiere terminación efectiva, fencing, Git/ledger no ambiguos, motivo y auditoría. Nunca edite SQLite. |
 
 D20 clasifica las tres fases locales sin incluir rutas privadas. Los errores y
 salidas administrativas no deben contener tokens, credenciales, prompts

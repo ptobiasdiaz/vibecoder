@@ -89,8 +89,9 @@
   duplicar efectos, pero puede inmovilizar tareas y retiradas.
 - **Propuesta/prioridad/hito:** ADR-0034 y diseño M08.1; crítica. Probable
   migración aditiva compatible desde v9.
-- **Aceptación/estado:** AC08-11–19, 27, 28 y 30; pendiente. Las dos tareas reales
-  no se inspeccionan en M08.0 por prohibición de acceso.
+- **Aceptación/estado:** AC08-11–19, 27 y 28 cubiertos offline por M08.1; AC08-30
+  permanece pendiente. Las dos tareas reales no se inspeccionaron por
+  prohibición de acceso al servidor de trabajo.
 
 ## DF02-07 — Verificación sin commit
 

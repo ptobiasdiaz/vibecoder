@@ -1,6 +1,6 @@
 # Backup y restauración en vibecoder 0.0.2
 
-Los backups oficiales conservan SQLite v9, configuración, secret store, agentes, historial, planes, tareas, contadores, ledger, workspaces y storages de workers. Contienen credenciales sin cifrar: el directorio local es `0700` y cualquier exportación debe cifrarse y custodiarse como el original.
+Los backups oficiales conservan SQLite v10, configuración, secret store, agentes, historial, planes, tareas, contadores, ledger, resoluciones administrativas, evidencias, workspaces y storages de workers. Contienen credenciales sin cifrar: el directorio local es `0700` y cualquier exportación debe cifrarse y custodiarse como el original.
 
 ## Crear y verificar
 
@@ -43,3 +43,7 @@ Restore B: UUID y números originales recuperados
 ```
 
 GitHub no es una copia de SQLite. Una rama o PR puede probar un efecto remoto, pero no reconstruye necesariamente UUID, aprobaciones, digests o intentos. La ausencia de ramas tampoco prueba que nunca se asignaran números. Si las fuentes autorizadas no contienen evidencia suficiente, mantenga la barrera y restaure un backup posterior consistente; nunca invente registros ni reduzca contadores.
+
+Una resolución restaurada conserva su valor histórico, pero no demuestra que el
+entorno externo actual continúe igual. Las intenciones no concluidas y barreras
+se revalidan; restore nunca las aplica ni despeja automáticamente.

@@ -10,3 +10,12 @@ Configures GitHub, isolated workers and projects through the protected Unix sock
 Run "vibecoder github login", "vibecoder worker add codex", "vibecoder worker codex-1 login", then from a Git repository run "vibecoder project add".
 .SH SECURITY
 Mutations require root or membership in vibecoder-admin. Workers never receive the GitHub PAT and pull request merges remain human-only.
+.SH UNKNOWN RECOVERY
+Inspect uncertain work with "vibecoder task inspect TASK" and attempt evidence-based
+reconciliation with "vibecoder task reconcile TASK".  Exceptional recovery uses
+"vibecoder task resolve TASK --resolution retry|fail|cancel --reason TEXT".
+Cancellation applies to the complete approved plan.  Session uncertainty is exposed
+by "vibecoder session inspect|reconcile SESSION".  Exceptional invalidation uses
+"vibecoder session resolve SESSION --reason TEXT" only after privileged process
+termination checks.  Immutable decisions are queried with
+"vibecoder recovery list|show".  There is no administrative success or generic force option.

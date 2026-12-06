@@ -104,17 +104,24 @@ intención de resolución como exclusión persistente. Resultados tardíos pasan
 por `assert_fence`; una generación invalidada no puede modificar tarea, run,
 publicación ni ledger.
 
-## Persistencia propuesta
+## Persistencia implementada en M08.1
 
-M08.1 requiere una migración aditiva desde v9, previsiblemente con:
+La migración v9→v10 añade:
 
 - `administrative_resolutions` (intención, actor, razón, estado y CAS);
 - `administrative_resolution_checks` (hecho, resultado y evidencia redactada);
-- correlación explícita de barreras con entidad/origen cuando sea posible.
+- correlación conservadora de barreras históricas mediante su identidad de
+  ejecución; las barreras que no puedan atribuirse no se despejan.
 
 La migración no cambia ningún UNKNOWN existente ni limpia barreras. Los JSON de
 evidencia se versionan, se limitan y se redactan. Resoluciones rechazadas también
 son auditoría inmutable. Backup/restore incluye las tablas nuevas.
+
+La implementación efectiva expone `task inspect|reconcile|resolve`, `session
+inspect|reconcile|resolve` y `recovery list|show`. La invalidación excepcional
+de sesión exige terminación observada por el launcher privilegiado; `cancel`
+aplica el alcance completo del plan. No existe resolución administrativa de
+éxito.
 
 ## Evidencia necesaria para las dos tareas reales
 

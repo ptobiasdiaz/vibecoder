@@ -129,6 +129,14 @@ class WorkerService:
         """Stop accepting authentication jobs; systemd owns cleanup of active units."""
         self._executor.shutdown(wait=False, cancel_futures=True)
 
+    def inspect_processes(self, worker_id: str) -> Mapping[str, Any]:
+        """Ask the privileged boundary for a redacted worker process census."""
+        worker=self.repository.query_one("SELECT id,unix_user FROM workers WHERE id=?",(worker_id,))
+        if not worker:raise NotFoundError("worker no encontrado")
+        inspector=getattr(self.launcher,"inspect_worker_processes",None)
+        if inspector is None:raise OperationError("inspección privilegiada no disponible",details={"category":"PROCESS_INSPECTION_UNAVAILABLE"})
+        return inspector(str(worker["id"]),str(worker["unix_user"]))
+
     def _recover_interrupted(self) -> None:
         now = utc_now()
         self.repository.execute("UPDATE worker_retirement_steps SET status='UNKNOWN',error_category='DAEMON_RESTART',updated_at=? WHERE status='RUNNING'",(now,))

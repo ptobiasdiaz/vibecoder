@@ -112,3 +112,30 @@ servicios ni elimina barreras: solo impide trabajo nuevo.
 Una referencia `issue25-t4` solo es inequívoca si existe un único candidato en
 los proyectos registrados. Ante colisión se rechaza la resolución; use el UUID
 que muestra `workflow status --json`.
+# Recuperación administrativa de UNKNOWN (schema v10)
+
+```bash
+sudo vibecoder task inspect TASK
+sudo vibecoder task inspect TASK --json
+sudo vibecoder task reconcile TASK --json
+sudo vibecoder task resolve TASK --resolution retry --reason "motivo" --yes
+sudo vibecoder task resolve TASK --resolution fail --reason "motivo" --yes
+sudo vibecoder task resolve TASK --resolution cancel --reason "motivo" --yes
+sudo vibecoder session inspect SESSION --json
+sudo vibecoder session reconcile SESSION --json
+sudo vibecoder session resolve SESSION --reason "motivo administrativo" --yes
+sudo vibecoder recovery list --task TASK --json
+sudo vibecoder recovery show RESOLUTION --json
+```
+
+`cancel` cancela el plan completo conforme a su máquina durable. Sin `--yes`,
+`task resolve` presenta la inspección y exige escribir la acción exacta. La
+confirmación no sustituye autorización ni comprobaciones de seguridad.
+`session resolve` exige `INVALIDAR SESION` y sólo invalida la continuidad; no
+declara que la ejecución histórica terminase normalmente. En modo
+no interactivo `--yes` es obligatorio; `--request-key UUID` permite reintentar
+idempotentemente una petición cuya respuesta se perdió.
+
+Códigos: 0 operación/inspección satisfactoria; 2 uso; 3 daemon inaccesible; 4
+autorización; 5 error remoto/interno; 6 resolución rechazada o incertidumbre que
+persiste. No existen `completed`, `force`, `delete` ni `ignore`.

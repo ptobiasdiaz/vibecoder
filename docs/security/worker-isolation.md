@@ -56,3 +56,12 @@ SQLite, the administrative socket, another worker's storage or an unassigned
 workspace. The accepted limitation is platform scope: this evidence applies to
 the tested Debian Sid/systemd 262 environment, not every distribution.
 
+## M08.1 recovery observation
+
+The daemon can ask the root launcher for a redacted observation of one exact
+worker identity. The launcher validates the UUID-derived Unix account and
+returns only process, active-unit and in-flight launcher-operation counts,
+never command lines, environment or private paths. All three counts must be
+zero for an exceptional session invalidation, but do not replace fencing,
+Git/ledger checks or recovery barriers.
+

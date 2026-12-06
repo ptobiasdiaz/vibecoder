@@ -130,3 +130,20 @@ class CLITests(unittest.TestCase):
         code,out,_=self.invoke(["attempt","list","--kind","TASK","--json"],{"attempts":[]})
         self.assertEqual(code,0);self.assertEqual(json.loads(out),{"attempts":[]})
 
+    def test_unknown_recovery_commands_and_rejected_exit_code(self):
+        inspection={"kind":"TASK_RECOVERY_INSPECTION","actions":{}}
+        with patch("vibecoder.cli.ControlClient.request",return_value=inspection) as request:
+            self.assertEqual(main(["task","inspect","task-id","--json"]),0)
+            request.assert_called_once_with("task.inspect",{"task":"task-id"})
+        with patch("vibecoder.cli.ControlClient.request",return_value={"status":"APPLIED"}) as request:
+            self.assertEqual(main(["task","resolve","task-id","--resolution","retry","--reason","safe","--request-key","key","--yes"]),0)
+            request.assert_called_once_with("task.resolve",{"task":"task-id","resolution":"retry","reason":"safe","request_key":"key"})
+        code,_,_=self.invoke(["task","reconcile","task-id","--json"],{"changed":False,"result":"UNCHANGED_UNKNOWN"})
+        self.assertEqual(code,6)
+        with patch("vibecoder.cli.ControlClient.request",return_value={"resolutions":[]}) as request:
+            self.assertEqual(main(["recovery","list","--task","task-id","--json"]),0)
+            request.assert_called_once_with("recovery.list",{"task":"task-id"})
+        with patch("vibecoder.cli.ControlClient.request",return_value={"status":"APPLIED"}) as request:
+            self.assertEqual(main(["session","resolve","session-id","--reason","terminated","--request-key","session-key","--yes","--json"]),0)
+            request.assert_called_once_with("session.resolve",{"session":"session-id","reason":"terminated","request_key":"session-key"})
+

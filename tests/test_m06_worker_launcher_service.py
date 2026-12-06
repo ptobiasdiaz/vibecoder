@@ -1,10 +1,12 @@
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
+from unittest.mock import patch
 from vibecoder.runtime_protocol import encode_runtime
 from vibecoder.errors import OperationError
-from vibecoder.worker_launcher_service import _maintenance_path, _managed_runtime_link_is_safe, _workspace_phase, deprovision_worker, receive_frame, validate_request
+from vibecoder.worker_launcher_service import _maintenance_path, _managed_runtime_link_is_safe, _workspace_phase, deprovision_worker, inspect_worker_processes, receive_frame, validate_request
 
 
 class WorkerLauncherServiceTests(unittest.TestCase):
@@ -45,6 +47,19 @@ class WorkerLauncherServiceTests(unittest.TestCase):
         worker="12345678-1234-1234-1234-123456789abc"
         for user,path in (("root",f"/var/lib/vibecoder/workers/{worker}"),("vibecoder-w-123456781234","/etc")):
             with self.assertRaises(ValueError):deprovision_worker(worker,user,path)
+
+    def test_worker_process_inspection_confirms_only_exact_empty_identity(self):
+        worker="12345678-1234-1234-1234-123456789abc";user="vibecoder-w-123456781234"
+        def account(name):
+            return SimpleNamespace(pw_uid=1001 if name==user else 999)
+        completed=SimpleNamespace(returncode=0,stdout="",stderr="")
+        with patch("vibecoder.worker_launcher_service.pwd.getpwnam",side_effect=account), \
+             patch("vibecoder.worker_launcher_service.subprocess.run",return_value=completed), \
+             patch.object(Path,"iterdir",return_value=[]):
+            result=inspect_worker_processes(worker,user)
+        self.assertEqual(result,{"identity_confirmed":True,"account_absent":False,
+            "active_unit_count":0,"process_count":0,"privileged_operation_count":0,"termination_confirmed":True})
+        with self.assertRaises(ValueError):inspect_worker_processes(worker,"root")
 
     def test_managed_runtime_link_requires_owned_immutable_plugin_target(self):
         with tempfile.TemporaryDirectory() as temporary:

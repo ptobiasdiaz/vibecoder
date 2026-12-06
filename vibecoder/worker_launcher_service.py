@@ -21,6 +21,15 @@ from .worker_runtime import RuntimeLaunchSpec, SystemdWorkerLauncher
 DEFAULT_SOCKET = Path("/run/vibecoder/worker-launch.sock")
 _WORKER_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 _DEPROVISION_LOCK = threading.Lock()
+_ACTIVE_LAUNCHES_LOCK = threading.Lock()
+_ACTIVE_LAUNCHES: dict[str,int] = {}
+
+
+def _active_launch(worker_id: str, delta: int) -> None:
+    with _ACTIVE_LAUNCHES_LOCK:
+        value=_ACTIVE_LAUNCHES.get(worker_id,0)+delta
+        if value>0:_ACTIVE_LAUNCHES[worker_id]=value
+        else:_ACTIVE_LAUNCHES.pop(worker_id,None)
 
 
 def _managed_runtime_link_is_safe(link: Path, worker_uid: int, *,
@@ -110,6 +119,47 @@ def provision_worker(worker_id: str) -> dict[str, Any]:
         if path.is_symlink():raise RuntimeError("storage worker contiene symlink")
         path.mkdir(mode=0o700,exist_ok=True);os.chown(path,account.pw_uid,account.pw_gid);os.chmod(path,0o700)
     return {"unix_user":user,"storage_path":str(storage)}
+
+def inspect_worker_processes(worker_id: str, unix_user: str) -> dict[str, Any]:
+    """Prove whether the dedicated worker identity can still execute code.
+
+    Only counts identities; command lines and environment data are deliberately
+    excluded from the launcher response.
+    """
+    if not isinstance(worker_id,str) or not _WORKER_ID.fullmatch(worker_id):raise ValueError("worker id no válido")
+    expected_user="vibecoder-w-"+worker_id.replace("-","")[:12]
+    if unix_user!=expected_user:raise ValueError("identidad de worker no correlacionada")
+    try:account=pwd.getpwnam(expected_user)
+    except KeyError:
+        return {"identity_confirmed":False,"account_absent":True,
+                "active_unit_count":0,"process_count":0,"termination_confirmed":False}
+    if account.pw_uid in {0,pwd.getpwnam("vibecoder").pw_uid}:raise RuntimeError("UID de worker inseguro")
+    prefix=re.escape("vibecoder-worker-"+worker_id[:12]+"-")
+    units=subprocess.run(("/usr/bin/systemctl","list-units","--all","--plain","--no-legend","--no-pager",
+                          f"vibecoder-worker-{worker_id[:12]}-*"),stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE,text=True,check=False,timeout=30)
+    if units.returncode:raise RuntimeError("no se pudo verificar unidades del worker")
+    active_units=[]
+    for line in units.stdout.splitlines():
+        fields=line.split()
+        name=fields[0] if fields else ""
+        if name and not re.fullmatch(prefix+r"[0-9a-f]{8}\.service",name):raise RuntimeError("unidad systemd inesperada")
+        # list-units columns: UNIT LOAD ACTIVE SUB DESCRIPTION
+        if name and len(fields)>=4 and fields[2] in {"active","activating","deactivating"}:active_units.append(name)
+    process_count=0
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():continue
+        try:
+            fields=(entry/"status").read_text(encoding="ascii",errors="replace").splitlines()
+            uid_line=next(line for line in fields if line.startswith("Uid:"))
+            real_uid=int(uid_line.split()[1])
+        except (FileNotFoundError,PermissionError,StopIteration,ValueError,OSError):continue
+        if real_uid==account.pw_uid:process_count+=1
+    with _ACTIVE_LAUNCHES_LOCK:privileged_operation_count=_ACTIVE_LAUNCHES.get(worker_id,0)
+    return {"identity_confirmed":True,"account_absent":False,
+            "active_unit_count":len(active_units),"process_count":process_count,
+            "privileged_operation_count":privileged_operation_count,
+            "termination_confirmed":not active_units and process_count==0 and privileged_operation_count==0}
 
 def deprovision_worker(worker_id: str, unix_user: str, storage_path: str) -> dict[str, Any]:
     """Remove only resources whose fixed identity and ownership are proven."""
@@ -275,22 +325,28 @@ def _handle(connection: socket.socket, launcher: SystemdWorkerLauncher, allowed_
                 result=provision_worker(value.get("worker_id"))
             elif value.get("operation")=="deprovision" and set(value.get("arguments",{}))=={"unix_user","storage_path"}:
                 result=deprovision_worker(value.get("worker_id"),value["arguments"]["unix_user"],value["arguments"]["storage_path"])
+            elif value.get("operation")=="inspect_worker_processes" and set(value.get("arguments",{}))=={"unix_user"}:
+                result=inspect_worker_processes(value.get("worker_id"),value["arguments"]["unix_user"])
             elif value.get("operation")=="snapshot_workers" and set(value.get("arguments",{}))=={"destination"}:
                 result=snapshot_workers(_maintenance_path(value["arguments"]["destination"],source=False))
             elif value.get("operation")=="restore_workers" and set(value.get("arguments",{}))=={"source"}:
                 result=restore_workers(_maintenance_path(value["arguments"]["source"],source=True))
             else:
                 spec, request = validate_request(value)
-                if spec.workspace_path:
-                    _workspace_phase(lambda:prepare_workspace(spec.workspace_path,spec.unix_user),
-                        "no se pudo preparar el workspace aislado","WORKSPACE_PREPARE_FAILED")
+                _active_launch(spec.worker_id,1)
                 try:
-                    result=_workspace_phase(lambda:launcher.invoke(spec, request),
-                        "no se pudo iniciar el runtime aislado","WORKER_LAUNCH_FAILED")
-                finally:
                     if spec.workspace_path:
-                        _workspace_phase(lambda:restore_workspace(spec.workspace_path),
-                            "no se pudo restaurar el workspace aislado","WORKSPACE_RESTORE_FAILED")
+                        _workspace_phase(lambda:prepare_workspace(spec.workspace_path,spec.unix_user),
+                            "no se pudo preparar el workspace aislado","WORKSPACE_PREPARE_FAILED")
+                    try:
+                        result=_workspace_phase(lambda:launcher.invoke(spec, request),
+                            "no se pudo iniciar el runtime aislado","WORKER_LAUNCH_FAILED")
+                    finally:
+                        if spec.workspace_path:
+                            _workspace_phase(lambda:restore_workspace(spec.workspace_path),
+                                "no se pudo restaurar el workspace aislado","WORKSPACE_RESTORE_FAILED")
+                finally:
+                    _active_launch(spec.worker_id,-1)
             response = {"version": RUNTIME_PROTOCOL_VERSION, "request_id": value.get("request_id"),
                 "worker_id": value.get("worker_id"), "ok": True, "result": result}
         except Exception as exc:

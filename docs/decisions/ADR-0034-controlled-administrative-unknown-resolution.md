@@ -1,6 +1,6 @@
 # ADR-0034 — Resolución administrativa controlada de UNKNOWN
 
-Estado: aceptada para implementación en M08.1.
+Estado: aceptada e implementada offline en M08.1.
 
 ## Contexto
 
@@ -50,16 +50,19 @@ estas comprobaciones.
 
 ## Persistencia y auditoría
 
-M08.1 añadirá una migración aditiva compatible desde schema v9. El registro
+M08.1 añade una migración aditiva compatible desde schema v9. El registro
 inmutable de resoluciones conservará: identidad, entidad, proyecto, tarea,
 intento, sesión, lease, worker, actor, motivo obligatorio, resolución,
 evidencias redactadas, resultado de cada comprobación, incertidumbre residual,
 estados anterior y posterior, generación de fencing y resultado final.
 
-Las resoluciones repetidas usarán una identidad e idempotency key estables. Una
-interrupción dejará una intención recuperable, no una mutación parcial. Backup y
-restore preservarán tanto decisiones aplicadas como rechazadas. La historia
-seguirá distinguiendo un resultado confirmado de una decisión administrativa.
+Las resoluciones repetidas usan una identidad e idempotency key estables. M08.1
+no mantiene una transacción abierta durante observaciones: observa, revalida y
+consolida intención, fencing, estados y auditoría en una única transacción. Una
+interrupción anterior no deja mutación; una posterior se recupera mediante la
+request key. Backup y restore preservan tanto decisiones aplicadas como
+rechazadas. La historia distingue un resultado confirmado de una decisión
+administrativa.
 
 ## Sesiones, workers y cancelación
 
@@ -90,3 +93,13 @@ administrativa. Algunos efectos externos ajenos a Git/GitHub pueden no ser
 observables; en esos casos la operación seguirá bloqueada. Los detalles de
 terminación comprobable por cada plugin se implementarán y probarán en M08.1,
 no se presuponen en este ADR.
+
+## Aclaración de implementación
+
+Schema v10 conserva dos tablas: `administrative_resolutions` para intención y
+resultado, y `administrative_resolution_checks` para evidencias inmutables.
+La confirmación CLI es una protección de operador; la autorización real procede
+de credenciales Unix del socket y todas las comprobaciones se repiten en el
+servicio. El launcher raíz sólo devuelve un recuento redactado de unidades y
+procesos del UID dedicado; no expone argumentos o entorno. La cancelación
+administrativa tiene alcance de plan, no de tarea.

@@ -2,22 +2,22 @@
 
 ## Estado y migración
 
-El runtime actual acepta únicamente schema v9/product line
-`vibecoder-0.0.2`; no existe todavía un runner de migraciones desde una versión
-anterior de la misma línea. M08 debe preservar instalaciones 0.0.2, a diferencia
-del corte M06→M07.
+Desde M08.1 el runtime acepta schema v10/product line `vibecoder-0.0.2` y migra
+transaccionalmente v9 como único origen soportado. M08 preserva instalaciones
+0.0.2, a diferencia del corte M06→M07.
 
-M08.1 probablemente necesita schema v10 aditivo para resoluciones y auditoría;
-M08.5 puede requerir otra migración para incidentes/outbox. Se diseñará un
-runner secuencial y transaccional que:
+M08.1 añadió schema v10 aditivo para resoluciones y auditoría; M08.5 puede
+requerir otra migración para incidentes/outbox. El migrador actual:
 
 - clasifique v9 como origen soportado;
-- compruebe integridad/FK y ausencia de operación activa incompatible;
-- cree backup pre-migración fuera del árbol intercambiado;
-- aplique scripts versionados con journal e idempotencia;
-- actualice metadata solo al final;
-- preserve UUID, historia, numeración, estados, UNKNOWN, ledger y barreras;
+- aplica el script v9→v10 en una transacción inmediata;
+- publica metadata v10 únicamente al confirmar la transacción completa;
+- preserva UUID, historia, numeración, estados, UNKNOWN, ledger y barreras;
 - no interprete la migración como reconciliación.
+
+El backup y la exclusión de procesos incompatibles pertenecen al procedimiento
+administrativo previo a abrir la base con el binario nuevo; no son efectos
+implícitos del constructor SQLite.
 
 Un runtime antiguo rechazará el schema nuevo. Rollback exige restaurar juntos
 backup v9 y paquete compatible; nunca se instala primero el binario antiguo.

@@ -8,13 +8,15 @@ from pathlib import Path
 from typing import Any
 from .errors import ConflictError, NotFoundError, ValidationError
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 PRODUCT_LINE = "vibecoder-0.0.2"
 SCHEMA_FILE = Path(__file__).with_name("migrations") / "0009_schema.sql"
+MIGRATION_9_10_FILE = Path(__file__).with_name("migrations") / "0010_unknown_recovery.sql"
 
 class DatabaseKind(StrEnum):
     NEW = "NEW"
     CURRENT = "CURRENT"
+    MIGRATABLE = "MIGRATABLE"
     LEGACY_0_4 = "LEGACY_0_4"
     UNKNOWN = "UNKNOWN"
     CORRUPT = "CORRUPT"
@@ -38,7 +40,11 @@ def classify_database(path: str | Path) -> DatabaseKind:
             tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "schema_metadata" in tables:
                 row = connection.execute("SELECT schema_version,product_line FROM schema_metadata WHERE singleton=1").fetchone()
-                return DatabaseKind.CURRENT if row == (SCHEMA_VERSION, PRODUCT_LINE) else DatabaseKind.UNKNOWN
+                if row == (SCHEMA_VERSION, PRODUCT_LINE):
+                    return DatabaseKind.CURRENT
+                if row == (9, PRODUCT_LINE):
+                    return DatabaseKind.MIGRATABLE
+                return DatabaseKind.UNKNOWN
             markers = {"codex_accounts", "administrative_identities", "maintenance_records", "schema_migrations"}
             return DatabaseKind.LEGACY_0_4 if tables & markers else DatabaseKind.UNKNOWN
         finally:
@@ -52,7 +58,7 @@ class SQLiteRepository:
         kind = classify_database(self.path)
         if kind is DatabaseKind.NEW and not initialize:
             raise IncompatibleDatabaseError(kind, "base de datos no inicializada")
-        if kind not in {DatabaseKind.NEW, DatabaseKind.CURRENT}:
+        if kind not in {DatabaseKind.NEW, DatabaseKind.CURRENT, DatabaseKind.MIGRATABLE}:
             messages = {
                 DatabaseKind.LEGACY_0_4: "base de vibecoder 0.4.0 rechazada",
                 DatabaseKind.UNKNOWN: "esquema SQLite desconocido",
@@ -75,6 +81,15 @@ class SQLiteRepository:
             try:
                 self.connection.executescript(SCHEMA_FILE.read_text(encoding="utf-8"))
             except Exception:
+                self.connection.close()
+                raise
+            kind = DatabaseKind.MIGRATABLE
+        if kind is DatabaseKind.MIGRATABLE:
+            try:
+                self.connection.executescript(MIGRATION_9_10_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                if self.connection.in_transaction:
+                    self.connection.execute("ROLLBACK")
                 self.connection.close()
                 raise
         # Keep optional M06-era operational tables idempotent for test fixtures

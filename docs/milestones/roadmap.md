@@ -67,3 +67,27 @@ bloqueos, autorizaciones imprescindibles o decisiones funcionales nuevas.
 
 0.0.2 no tiene requisito de retrocompatibilidad con instalaciones, esquemas,
 interfaces o configuración de 0.0.1.
+
+## M08 — Estabilización por dogfooding de 0.0.2
+
+M08 mantiene la versión funcional 0.0.2 y, a diferencia del corte M07, preserva
+datos de instalaciones existentes. Los tipos explícitos y las tareas
+independientes de verificación quedan reservados para una futura 0.0.3, todavía
+no iniciada.
+
+| Milestone | Scope | State |
+|---|---|---|
+| M08.0 | Auditoría DF02-01–07, hotfix, diseño, ADR y aceptación | Completado |
+| M08.1 | Inspección, reconciliación y resolución administrativa controlada de UNKNOWN | Pendiente |
+| M08.2 | Capacidad, clasificación, backoff y consolidación del scheduler | Pendiente |
+| M08.3 | Validación/corrección de planes y capacidades de tareas 0.0.2 | Pendiente |
+| M08.4 | Renderizado Markdown y Unicode | Pendiente |
+| M08.5 | Notificaciones deterministas, persistentes e idempotentes | Pendiente |
+| M08.6 | Robustez temporal y recuperación de discrepancias | Pendiente |
+| M08.7 | Actualización compatible, aceptación focal y recuperación real | Pendiente |
+| M08.8 | Documentación, paquete definitivo y consolidación de 0.0.2 | Pendiente |
+
+Orden previsto: M08.1–M08.6 se desarrollan principalmente offline; M08.7
+concentra actualización y evidencia real sin repetir toda M07.9; M08.8 consolida
+artefacto y tag de forma controlada. El registro y matriz están en
+`docs/integration/m08-dogfooding/`.

@@ -19,6 +19,14 @@ validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
 
 - Use `apply_patch` for edits and preserve unrelated working-tree changes.
 - Tests are offline by default; live tests require explicit opt-in.
+- Keep the dedicated development VM and user dogfooding servers strictly
+  separate.  The development VM may be used autonomously for project work;
+  every access to a user's work server, including read-only diagnostics,
+  requires fresh, action-specific authorization.  Never version work-server
+  addresses, credentials or private evidence.
+- Reproduce dogfooding incidents with synthetic databases, fixtures and the
+  development VM whenever possible.  Do not treat a prior intervention on a
+  work server as continuing authorization.
 - Do not add compatibility adapters for the 0.4.0 line.
 - M06.4 adds read-only local Git discovery and daemon-owned project registration.
   The user's checkout is never an operational workspace or source of files.

@@ -18,6 +18,29 @@ sudo vibecoder doctor
 
 El resultado inicial esperado es `vibecoder 0.0.2` y `STANDBY/OFFLINE`, sin proyectos, agentes, workers, planes, tareas, leases u operaciones `UNKNOWN`.
 
+## Sincronización temporal
+
+El host debe mantener UTC correctamente sincronizado. Vibecoder diagnostica,
+pero nunca ajusta el reloj ni instala un proveedor NTP. Compruebe lo disponible:
+
+```bash
+timedatectl status
+timedatectl show -p NTPSynchronized
+date -u
+timedatectl timesync-status                 # systemd-timesyncd
+systemctl status systemd-timesyncd          # systemd-timesyncd
+chronyc tracking                            # chrony
+chronyc sources -v                          # chrony
+sudo vibecoder clock status --json
+```
+
+No todos los comandos aplican simultáneamente. En sistemas configurados para
+systemd puede ser apropiado `sudo timedatectl set-ntp true`; no sustituya el
+servicio temporal sin revisar la política del host. Tras restablecer NTP,
+compruebe de nuevo el diagnóstico y las retenciones. NTP sano no inventa la
+cronología histórica que falte: una operación puede seguir esperando evidencia
+remota o reconciliación.
+
 El paquete crea el usuario `vibecoder`, los grupos `vibecoder`, `vibecoder-admin` y `vibecoder-runtime`, habilita ambos servicios y prepara:
 
 | Ruta | Propiedad/modo | Contenido |

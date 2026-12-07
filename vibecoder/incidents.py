@@ -11,6 +11,7 @@ from typing import Any
 from .github_identity import utc_now
 from .markdown import bullets
 from .sqlite import SQLiteRepository
+from .timebase import Clock, SystemClock
 
 CAPACITY_NOTIFICATION_SECONDS = 900
 INCIDENT_MARKER = "vibecoder:incident-notification"
@@ -31,16 +32,17 @@ PUBLIC_TITLES = {
 
 
 class IncidentService:
-    def __init__(self, repository: SQLiteRepository, workflows: Any):
+    def __init__(self, repository: SQLiteRepository, workflows: Any, *, clock: Clock | None = None):
         self.repository,self.workflows=repository,workflows
+        self.clock=clock or SystemClock();self._capacity_monotonic:dict[str,tuple[float,float]]={}
 
     def observe(self, now: str | None = None) -> dict[str,int]:
-        now=now or utc_now();opened=resolved=0
+        explicit_now=now is not None;now=now or self.clock.utc_now().isoformat();opened=resolved=0
         for wait in self.repository.query_all("""SELECT cw.*,t.issue_id,t.visible_ref,a.identifier agent
             FROM capacity_waits cw JOIN tasks t ON t.id=cw.source_id JOIN agents a ON a.id=t.agent_id
             WHERE cw.source_type='task'"""):
             if wait["category"]!="WORKER_CAPACITY":continue
-            if wait["state"]=="WAITING" and self._elapsed(wait["first_detected_at"],now)>=CAPACITY_NOTIFICATION_SECONDS:
+            if wait["state"]=="WAITING" and self._capacity_elapsed(wait,now,explicit_now)>=CAPACITY_NOTIFICATION_SECONDS:
                 opened+=self._open("capacity_wait",wait["id"],"WORKER_CAPACITY_UNAVAILABLE",wait,now,
                     {"task_ref":wait["visible_ref"],"agent":wait["agent"],"state":"esperando capacidad","automatic":True})
             elif wait["state"] in {"RECOVERED","CANCELLED"}:
@@ -84,6 +86,16 @@ class IncidentService:
                 resolved+=self._resolve("task",resolution["task_id"],category,now,
                     f"Se aplicó una resolución administrativa `{resolution['resolution']}`.")
         return {"opened":opened,"resolved":resolved}
+
+    def _capacity_elapsed(self,wait: dict[str,Any],now: str,explicit_now: bool) -> float:
+        # Explicit timestamps are used by deterministic reconciliation/tests.
+        # Production thresholding uses monotonic duration within this boot, so
+        # an UTC step cannot manufacture 900 seconds of waiting.  A restart is
+        # conservative: it starts a new observed-duration segment.
+        if explicit_now:return max(0.0,self._elapsed(wait["first_detected_at"],now))
+        current=self.clock.monotonic();episode=str(wait["id"])+":"+str(wait["first_detected_at"])
+        started,base=self._capacity_monotonic.get(episode,(current,0.0));self._capacity_monotonic[episode]=(started,base)
+        return max(0.0,base+current-started)
 
     @staticmethod
     def _elapsed(start: str,end: str) -> float:

@@ -83,7 +83,7 @@ no iniciada.
 | M08.3 | Validación/corrección de planes y capacidades de tareas 0.0.2 | Completado offline |
 | M08.4 | Renderizado Markdown y Unicode | Completado offline |
 | M08.5 | Notificaciones deterministas, persistentes e idempotentes | Completado offline |
-| M08.6 | Robustez temporal y recuperación de discrepancias | Pendiente |
+| M08.6 | Robustez temporal y recuperación de discrepancias | Completado offline |
 | M08.7 | Actualización compatible, aceptación focal y recuperación real | Pendiente |
 | M08.8 | Documentación, paquete definitivo y consolidación de 0.0.2 | Pendiente |
 

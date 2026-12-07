@@ -74,7 +74,7 @@ class RecoveryTests(unittest.TestCase):
         if external_unknown:self.db.execute("INSERT INTO external_operations VALUES('external','GIT_PUSH','task',?,'external-key','hash','UNKNOWN',NULL,'{}',?,?)",(self.task["id"],NOW,NOW))
 
     def test_new_database_is_v10_and_has_immutable_audit(self):
-        self.assertEqual(self.db.schema_version,13);self.assertEqual(self.db.integrity_check(),["ok"])
+        self.assertEqual(self.db.schema_version,14);self.assertEqual(self.db.integrity_check(),["ok"])
         self.assertEqual(list(self.db.connection.execute("PRAGMA foreign_key_check")),[])
 
     def test_migrates_historical_v9_atomically_and_preserves_unknown(self):
@@ -83,7 +83,7 @@ class RecoveryTests(unittest.TestCase):
         finally:con.close()
         self.assertEqual(classify_database(path),DatabaseKind.MIGRATABLE)
         migrated=SQLiteRepository(path)
-        self.assertEqual(migrated.schema_version,13);self.assertIsNotNone(migrated.query_one("SELECT name FROM sqlite_master WHERE name='administrative_resolutions'"));migrated.close()
+        self.assertEqual(migrated.schema_version,14);self.assertIsNotNone(migrated.query_one("SELECT name FROM sqlite_master WHERE name='administrative_resolutions'"));migrated.close()
 
     def test_failed_migration_rolls_back_without_partial_schema(self):
         path=self.root/"failure-v9";con=sqlite3.connect(path)
@@ -105,7 +105,7 @@ class RecoveryTests(unittest.TestCase):
         finally:target.close()
         con=sqlite3.connect(path)
         try:
-            con.execute("PRAGMA foreign_keys=OFF");con.execute("DROP TABLE notification_outbox");con.execute("DROP TABLE operational_incidents");con.execute("DROP TABLE planning_validation_proposals");con.execute("DROP TABLE planning_validation_operations")
+            con.execute("PRAGMA foreign_keys=OFF");con.execute("DROP TABLE temporal_event_holds");con.execute("DROP TABLE temporal_diagnostics");con.execute("ALTER TABLE workflow_publications DROP COLUMN remote_created_at");con.execute("DROP TABLE notification_outbox");con.execute("DROP TABLE operational_incidents");con.execute("DROP TABLE planning_validation_proposals");con.execute("DROP TABLE planning_validation_operations")
             for column in ("planning_context_json","invalid_plan_json","planning_diagnostics_json","planning_correction_count"):
                 con.execute(f"ALTER TABLE conversation_requests DROP COLUMN {column}")
             con.execute("DROP TABLE worker_capacity_reservations");con.execute("DROP TABLE capacity_waits");con.execute("DROP TABLE administrative_resolution_checks");con.execute("DROP TABLE administrative_resolutions")

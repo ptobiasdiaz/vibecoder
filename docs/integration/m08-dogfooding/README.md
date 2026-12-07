@@ -20,6 +20,6 @@ tag anotado `v0.0.2` apuntando a `1c2d517` (objeto tag cuyo commit pelado es
 `977d3fc`), schema v9 y 278 pruebas offline. El total supera la referencia de
 277 porque `ee0a310` añadió la regresión del heartbeat posterior al hotfix.
 
-Estado actual tras M08.5: schema v13, 335 pruebas offline, espera de capacidad,
-heartbeat, corrección acotada de planes y outbox de incidencias consolidados. M08.1–M08.5 están completados offline;
+Estado actual tras M08.6: schema v14, 399 pruebas offline, espera de capacidad,
+heartbeat, corrección acotada, outbox y cronología causal consolidados. M08.1–M08.6 están completados offline;
 la validación sobre el servidor de trabajo continúa reservada a M08.7.

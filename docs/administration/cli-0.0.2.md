@@ -16,6 +16,19 @@ vibecoder notification show NOTIFICATION_UUID --json
 Son consultas locales. No publican, borran ni resuelven entidades y no existe
 una opción para ignorar una publicación ambigua.
 
+## Diagnóstico temporal
+
+```bash
+vibecoder clock status
+vibecoder clock status --json
+```
+
+Devuelve `UNKNOWN`, `HEALTHY`, `DEGRADED` o `UNSAFE`, fuente, observación,
+offset estimado, incertidumbre y última discontinuidad. Es observabilidad, no
+una orden para ajustar el reloj ni una vía para forzar aprobaciones. Las
+retenciones aparecen en `workflow status --json` como acciones `HELD` con
+`PUBLICATION_EVIDENCE_MISSING` o `CAUSAL_ORDER_AMBIGUOUS`.
+
 ```bash
 vibecoder agent list PROJECT [--status ACTIVE|ARCHIVED] [--json]
 vibecoder agent show PROJECT AGENT [--revision N] [--json]
@@ -96,6 +109,7 @@ Las consultas que admiten `--json` conservan UUID y campos de auditoría.
 ```text
 vibecoder status [--json]
 vibecoder doctor [--json]
+vibecoder clock status [--json]
 vibecoder pause | resume
 vibecoder github login | status [--json]
 vibecoder project add [RUTA] [--branch RAMA] [--ignore-dirty]
@@ -130,7 +144,7 @@ servicios ni elimina barreras: solo impide trabajo nuevo.
 Una referencia `issue25-t4` solo es inequívoca si existe un único candidato en
 los proyectos registrados. Ante colisión se rechaza la resolución; use el UUID
 que muestra `workflow status --json`.
-# Recuperación administrativa de UNKNOWN (introducida en schema v10; runtime actual v12)
+# Recuperación administrativa de UNKNOWN (introducida en schema v10; runtime actual v14)
 
 ```bash
 sudo vibecoder task inspect TASK

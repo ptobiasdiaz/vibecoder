@@ -99,6 +99,8 @@ def build_parser() -> argparse.ArgumentParser:
                             ("doctor", "diagnostica daemon y persistencia")):
         command = commands.add_parser(name, help=help_text)
         command.add_argument("--json", action="store_true", dest="as_json")
+    clock=commands.add_parser("clock",help="consulta el diagnóstico temporal")
+    clock.add_argument("clock_args",nargs="+");clock.add_argument("--json",action="store_true",dest="as_json")
     commands.add_parser("pause", help="activa la pausa administrativa global")
     commands.add_parser("resume", help="levanta únicamente la pausa administrativa global")
     github = commands.add_parser("github", help="gestiona la identidad GitHub global")
@@ -320,6 +322,7 @@ def _print_approval(args: argparse.Namespace, result: Mapping[str, Any]) -> None
             print("  Decisiones: " + ", ".join(item["allowed_decisions"]))
 
 def _generic_request(command: str, values: list[str], args: argparse.Namespace | None = None) -> tuple[str, dict[str, Any]]:
+    if command == "clock" and values == ["status"]:return "clock.status",{}
     if command == "workflow" and values == ["status"]: return "workflow.status", {}
     if command == "workflow" and len(values)==2 and values[0]=="poll": return "workflow.poll", {"project":values[1]}
     if command == "job" and values == ["list"]: return "job.list", {}
@@ -429,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
             operation, arguments = _worker_request(args)
         elif args.command == "agent":
             operation, arguments = _agent_request(args)
-        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery","incident","notification"}:
+        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery","incident","notification","clock"}:
             operation, arguments = _generic_request(args.command, getattr(args, f"{args.command}_args"), args)
             if args.command == "attempt": arguments={"kind":args.kind,"operation_id":args.operation_id}
             if operation == "task.resolve" and not args.yes:
@@ -484,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
             _print_approval(args, result)
         elif args.command == "agent":
             _print_agent(args, result)
-        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery","incident","notification"}:
+        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery","incident","notification","clock"}:
             print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
         elif args.command == "pause":
             print("Pausa administrativa activa" if result["changed"] else "La pausa ya estaba activa")

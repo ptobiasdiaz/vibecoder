@@ -23,16 +23,20 @@ Ningún escenario está superado en M08.0.
 | AC08-17 | auditoría inmutable | recovery, M08.1 | PASS offline: tablas/triggers | sí | historial neutral |
 | AC08-18 | resolución interrumpida recuperable | recovery, M08.1 | PASS offline: atomicidad/request key | focalizada | idempotencia |
 | AC08-19 | sesión/retirada inspeccionable | recovery, M08.1 | PASS offline: sesión pre-proveedor | focalizada | retirada durable |
-| AC08-20 | skew no pierde acción | clock, M08.6 | reloj ±/eventos | sí | labels autorizadas |
-| AC08-21 | skew no aprueba obsoleta | clock, M08.6 | revisión superseded | sí | aprobación exacta |
-| AC08-22 | sincronía recupera procesamiento | clock, M08.6 | reinicio/reconcile | sí | polling |
+| AC08-20 | skew no pierde acción | clock, M08.6 | PASS offline: publicación remota causal pese a UTC local adelantado | sí | labels autorizadas |
+| AC08-21 | skew no aprueba obsoleta | clock, M08.6 | PASS offline: evento prematuro/empate retenido; supersesión revalidada | sí | aprobación exacta |
+| AC08-22 | sincronía recupera procesamiento | clock, M08.6 | PASS offline: evidencia ausente retenida y liberada por marker sin duplicado | sí | polling |
 | AC08-23 | no propone verificación incompatible | planner, M08.3 | PASS offline: prompts de todas las rutas; obediencia live pendiente | conversación focal | contrato v2 |
 | AC08-24 | implementación sin cambios falla | workflow, M08.3 | PASS offline: `NO_CHANGES` conservado | no | resultado Git |
 | AC08-25 | actualización conserva v9 | migration, M08.1–7 | PASS offline: fixture v9 | VM desarrollo/trabajo | SQLite autoridad |
 | AC08-26 | identidades/historia/números/ledger | migration, M08.1–7 | PASS offline: migración aditiva/FK | sí | M07.1–M07.8 |
 | AC08-27 | update no limpia UNKNOWN | migration, M08.1–7 | PASS offline: fixture UNKNOWN poblado | tareas reales | barreras |
 | AC08-28 | backup preserva resoluciones | recovery, M08.1 | PASS offline: SQLite íntegro en backup | focalizada | recuperación |
-| AC08-29 | regresión completa | todos, M08.7 | PASS parcial M08.5: 335 pruebas, 0 fallos, 0 omisiones | smoke | todas |
+| AC08-29 | regresión completa | todos, M08.7 | PASS parcial M08.6: 399 pruebas, 0 fallos, 0 omisiones | smoke | todas |
+
+Pendiente focal M08.7 heredado de M08.5: incidencia que aparece y desaparece
+entre polls, ausencia de starvation con `PUBLISH_NOTIFICATION` prioridad 5 y
+respeto real de `Retry-After`/rate limit.
 | AC08-30 | tareas reales recuperables si es seguro | recovery, M08.7 | evidencia complementaria | obligatoria | UNKNOWN/fencing |
 
 ## Cobertura transversal

@@ -17,30 +17,33 @@ remotos con acciones, aunque allí ambos timestamps suelen ser remotos. Leases,
 backoff y polling usan UTC local y necesitan un reloj razonablemente estable;
 timeouts dentro de un proceso deben usar monotónico cuando no se persistan.
 
-## Diseño M08.6
+## Implementación M08.6
 
-- Documentar NTP sincronizado como requisito, sin imponer proveedor ni ajustar
-  el reloj desde vibecoder.
-- `doctor` mostrará estado de sincronización disponible y skew estimado. Las
-  respuestas HTTP `Date` y timestamps GitHub aportan muestras complementarias,
-  nunca autoridad infalible; se registran rango, RTT y fuente.
-- La causalidad publicación→acción se apoyará preferentemente en IDs/eventos y
-  evidencia remota persistida. Cuando solo haya tiempo, se aplicará tolerancia
-  documentada y se mantendrá acción `HELD/CLOCK_UNCERTAIN`, no se rechazará ni
-  aprobará silenciosamente.
+- Se conserva `remote_created_at` del comentario confirmado o reconciliado. La
+  causalidad publicación→acción exige orden remoto estricto, nunca tolerancia.
+- La evidencia ausente queda `HELD/PUBLICATION_EVIDENCE_MISSING`; un empate o
+  evento prematuro queda `HELD/CAUSAL_ORDER_AMBIGUOUS`.
+- `vibecoder clock status --json` expone diagnóstico, fuente, offset,
+  incertidumbre y discontinuidad. HTTP Date puede aportar una muestra con RTT,
+  pero nunca autoridad de aprobación.
 - Eventos aparentemente futuros se persisten y retienen; antiguos se deduplican
   por ID y se procesan si no existen, conservando controles de revisión exacta.
 - Un salto hacia atrás no reabre eventos procesados; uno hacia delante no vence
   por sí solo UNKNOWN o leases con posibles efectos. Reinicio conserva muestras
   y acciones retenidas.
-- Al recuperar sincronización, una reconciliación vuelve a observar la secuencia
+- Al recuperar sincronización, el polling vuelve a observar la secuencia
   remota y procesa de manera idempotente. Si no puede establecer causalidad,
   mantiene bloqueo explícito.
 
+El inventario confirmó UTC persistente para auditoría, jobs, leases, backoff y
+outbox; monotónico para timeouts internos y duración de capacidad. Un salto
+`UNSAFE` suspende la recuperación por expiración, pero no invalida fencing. El
+polling usa IDs persistentes y solapamiento natural de la API, no el reloj local
+como cursor.
+
 ## Casos offline
 
-Fixtures con reloj ±5 min, saltos en ambas direcciones, timestamps iguales,
-eventos fuera de orden/duplicados, reinicio durante skew, aprobación obsoleta,
-cancelación concurrente y recuperación NTP. AC08-20 exige no perder una acción;
-AC08-21 conserva la protección contra revisión obsoleta; AC08-22 demuestra
-recuperación sin duplicados.
+Fixtures con reloj local adelantado, timestamps iguales, evidencia ausente,
+reconciliación y saltos UTC/monotónico independientes. La regresión existente
+cubre duplicados, orden incompatible, supersesión, cancelación, heartbeat,
+capacidad, UNKNOWN y restore.

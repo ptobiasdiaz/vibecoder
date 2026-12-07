@@ -46,10 +46,10 @@
   remota pero no elimina la comparación cruzada.
 - **Impacto:** aprobación/cancelación rechazada o retenida; no corrompe datos y
   la comprobación evita aprobación obsoleta, por lo que no debe eliminarse.
-- **Propuesta/prioridad/hito:** requisito NTP, diagnóstico de skew, evidencia
-  causal remota (comment/event IDs y observación), cuarentena de cronología
-  insegura y recuperación en M08.6; alta.
-- **Aceptación/estado:** AC08-20–22; reproducción offline viable, pendiente.
+- **Corrección/prioridad/hito:** esquema v14 conserva timestamp remoto del
+  comentario; orden causal estricto, retención durable, diagnóstico UTC frente
+  a monotónico y recuperación por marker. M08.6, alta.
+- **Aceptación/estado:** AC08-20–22 PASS offline; aceptación real pendiente M08.7.
 
 ## DF02-04 — Unicode y Markdown
 

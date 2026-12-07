@@ -14,6 +14,7 @@ from .history import HistoryService
 from .operational import derive_operational_state
 from .sqlite import SQLiteRepository
 from .recovery import RecoveryService
+from .timebase import TemporalDiagnostics
 if TYPE_CHECKING:
     from .approvals import RuntimeApprovalService
     from .github_identity import GitHubIdentityService
@@ -61,7 +62,7 @@ class ControlService:
                                  "workflow.status", "job.list", "maintenance.status", "maintenance.check",
                                  "attempt.list", "backup.list", "backup.verify",
                                  "agent.list", "agent.show", "agent.history",
-                                 "incident.list", "incident.show", "notification.list", "notification.show"})
+                                 "incident.list", "incident.show", "notification.list", "notification.show", "clock.status"})
     MUTATING_OPERATIONS = frozenset({"pause", "resume", "github.login", "github.verify",
                                      "project.add", "project.authorize", "project.deauthorize"})
 
@@ -152,6 +153,8 @@ class ControlService:
         elif operation in {"incident.show","notification.show"}:
             key="incident" if operation.startswith("incident") else "notification"
             if set(arguments)!={key} or not isinstance(arguments.get(key),str):raise ValueError(f"{operation} requiere {key}")
+        elif operation == "clock.status":
+            if arguments:raise ValueError("clock.status no acepta argumentos")
         elif operation == "agent.list":
             if set(arguments)-{"project","status"} or not isinstance(arguments.get("project"),str) or (arguments.get("status") is not None and not isinstance(arguments["status"],str)): raise ValueError("argumentos de agent.list no válidos")
         elif operation == "agent.show":
@@ -265,10 +268,15 @@ class ControlService:
                     "label_actions": self.repository.query_all("""SELECT a.id,e.issue_id,a.action,a.plan_id,a.plan_revision_id,a.plan_digest,
                         a.activation_generation,a.state,a.reason,e.actor_github_id,e.remote_created_at FROM plan_label_actions a
                         JOIN github_label_events e ON e.id=a.label_event_id ORDER BY e.remote_created_at,e.remote_event_id"""),
+                    "temporal_holds": self.repository.query_all("""SELECT h.id,h.label_event_id,h.reason,h.state,h.created_at,h.updated_at,h.released_at,
+                        e.issue_id,e.remote_event_id,e.remote_created_at FROM temporal_event_holds h
+                        JOIN github_label_events e ON e.id=h.label_event_id ORDER BY h.created_at,h.id"""),
                     "label_projection": self.repository.query_all("SELECT * FROM issue_label_projection ORDER BY issue_id"),
                     "pull_requests": self.repository.query_all("""SELECT pr.id,pr.number,pr.status,pr.head_ref,pr.base_ref,
                         t.id task_id,t.visible_ref,t.canonical_pr_title,pr.updated_at FROM pull_requests pr
                         JOIN tasks t ON t.id=pr.task_id ORDER BY pr.created_at""")}
+        if operation == "clock.status":
+            return TemporalDiagnostics(self.repository).observe_local()
         if operation == "workflow.poll":
             if self.scheduler is None: raise ValueError("scheduler no disponible")
             if self.projects is None: raise ValueError("proyectos no disponibles")
@@ -392,6 +400,7 @@ class ControlService:
             "SELECT count(*) AS n FROM capacity_waits WHERE state='WAITING'")["n"])
         open_incident_count=int(self.repository.query_one("SELECT count(*) n FROM operational_incidents WHERE state='OPEN'")["n"])
         pending_notification_count=int(self.repository.query_one("SELECT count(*) n FROM notification_outbox WHERE state IN ('PENDING','PUBLISHING','WAITING_RETRY','UNKNOWN')")["n"])
+        temporal=TemporalDiagnostics(self.repository).status()
         state = derive_operational_state(github, execution,
             administratively_paused=paused, recovery_barrier=barrier_count > 0,
             projects_available=project_count > 0, eligible_work=False)
@@ -409,6 +418,7 @@ class ControlService:
             "capacity_wait_count": capacity_wait_count,
             "open_incident_count":open_incident_count,
             "pending_notification_count":pending_notification_count,
+            "temporal_diagnostic":temporal,
             "project_count": project_count,
             "ready_worker_count": ready_workers,
             "daemon_available": True,

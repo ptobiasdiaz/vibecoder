@@ -10,6 +10,7 @@ from .github_identity import utc_now
 from .errors import RetryDeferred
 from .hybrid_sessions import AgentBusyError
 from .sqlite import SQLiteRepository
+from .timebase import Clock, SystemClock, TemporalDiagnostics
 
 
 class PersistentScheduler:
@@ -18,11 +19,12 @@ class PersistentScheduler:
     CAPACITY_BACKOFF_MAX_SECONDS = 300
 
     def __init__(self, repository: SQLiteRepository, workflows: Any, *, runner_id: str | None = None,
-                 lease_seconds: int = 120, incidents: Any = None):
+                 lease_seconds: int = 120, incidents: Any = None, clock: Clock | None = None):
         self.repository, self.workflows = repository, workflows
         self.runner_id = runner_id or f"daemon:{uuid.uuid4()}"
         self.lease_seconds = lease_seconds
         self.incidents = incidents
+        self.clock=clock or SystemClock();self.temporal=TemporalDiagnostics(repository,self.clock)
 
     def ensure_poll_jobs(self) -> None:
         now = utc_now()
@@ -47,6 +49,8 @@ class PersistentScheduler:
 
     def _recover_expired_jobs(self, now: str | None = None) -> int:
         """Recover leases that expire after startup without guessing effects."""
+        diagnosis=self.temporal.observe_local()
+        if diagnosis["status"]=="UNSAFE":return 0
         now=now or utc_now(); rows=self.repository.query_all("SELECT j.id,j.kind,j.source_id FROM scheduled_jobs j JOIN job_leases l ON l.job_id=j.id WHERE j.state='RUNNING' AND l.expires_at<?",(now,))
         for row in rows:
             # A crashed local poll can safely be repeated; provider and publication
@@ -78,6 +82,10 @@ class PersistentScheduler:
 
     def cycle(self) -> dict[str, Any] | None:
         self._recover_expired_jobs()
+        # A wall-clock discontinuity can make many persisted eligibility dates
+        # appear due at once.  Retain them until a later healthy/explicitly
+        # reconciled observation instead of creating a retry storm.
+        if self.temporal.status()["status"]=="UNSAFE":return None
         if self.incidents is not None:self.incidents.observe()
         workers=getattr(self.workflows,"workers",None)
         if workers is not None and hasattr(workers,"progress_retirements"):

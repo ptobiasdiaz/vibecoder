@@ -1,5 +1,14 @@
 # Reintentos y recuperación
 
+Desde v13, los estados persistidos alimentan incidencias daemon-owned. Esto no
+modifica su autoridad: un comentario no libera leases, elimina barreras,
+autoriza retries ni resuelve UNKNOWN. Las resoluciones M08.1 se observan después
+de consolidarse y solo entonces pueden cerrar el episodio y comunicar su
+resultado público seguro.
+
+Una entrega ambigua de notificación permanece `UNKNOWN`; mantenimiento puede
+reconciliar el marker remoto, pero nunca repite el POST a ciegas.
+
 El fix M06.13 de vibecoder 0.0.1 separa la operación lógica (plan o tarea) de sus intentos de
 proveedor. Cada intento posee número, ejecución, clasificación de fallo, base
 Git y fechas propias. Los registros terminales nunca se sobrescriben.

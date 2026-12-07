@@ -60,7 +60,8 @@ class ControlService:
                                  "worker.list", "worker.status", "approval.list", "approval.show",
                                  "workflow.status", "job.list", "maintenance.status", "maintenance.check",
                                  "attempt.list", "backup.list", "backup.verify",
-                                 "agent.list", "agent.show", "agent.history"})
+                                 "agent.list", "agent.show", "agent.history",
+                                 "incident.list", "incident.show", "notification.list", "notification.show"})
     MUTATING_OPERATIONS = frozenset({"pause", "resume", "github.login", "github.verify",
                                      "project.add", "project.authorize", "project.deauthorize"})
 
@@ -146,6 +147,11 @@ class ControlService:
             if set(arguments)!={"resolution"} or not isinstance(arguments.get("resolution"),str): raise ValueError("recovery.show requiere resolution")
         elif operation == "attempt.list":
             if set(arguments)-{"kind","operation_id"} or (arguments.get("kind") is not None and not isinstance(arguments["kind"],str)) or (arguments.get("operation_id") is not None and not isinstance(arguments["operation_id"],str)): raise ValueError("argumentos de attempt.list no válidos")
+        elif operation in {"incident.list","notification.list"}:
+            if set(arguments)-{"state"} or (arguments.get("state") is not None and not isinstance(arguments["state"],str)):raise ValueError("filtro de estado inválido")
+        elif operation in {"incident.show","notification.show"}:
+            key="incident" if operation.startswith("incident") else "notification"
+            if set(arguments)!={key} or not isinstance(arguments.get(key),str):raise ValueError(f"{operation} requiere {key}")
         elif operation == "agent.list":
             if set(arguments)-{"project","status"} or not isinstance(arguments.get("project"),str) or (arguments.get("status") is not None and not isinstance(arguments["status"],str)): raise ValueError("argumentos de agent.list no válidos")
         elif operation == "agent.show":
@@ -290,6 +296,13 @@ class ControlService:
             return self.recovery.get_resolution(str(arguments["resolution"]))
         if operation == "attempt.list":
             return {"attempts":self.scheduler.workflows.attempts(arguments.get("kind"),arguments.get("operation_id"))}
+        if operation.startswith("incident.") or operation.startswith("notification."):
+            incidents=getattr(self.scheduler,"incidents",None)
+            if incidents is None:raise ValueError("subsistema de incidencias no disponible")
+            if operation=="incident.list":return incidents.list_incidents(arguments.get("state"))
+            if operation=="incident.show":return incidents.get_incident(str(arguments["incident"]))
+            if operation=="notification.list":return incidents.list_notifications(arguments.get("state"))
+            return incidents.get_notification(str(arguments["notification"]))
         if operation.startswith("agent."):
             if self.projects is None: raise ValueError("subsistema de proyectos no disponible")
             project=self.projects.get(str(arguments["project"])); agents=AgentService(self.repository)
@@ -377,6 +390,8 @@ class ControlService:
             "SELECT count(*) AS n FROM recovery_barriers WHERE status='ACTIVE'")["n"])
         capacity_wait_count = int(self.repository.query_one(
             "SELECT count(*) AS n FROM capacity_waits WHERE state='WAITING'")["n"])
+        open_incident_count=int(self.repository.query_one("SELECT count(*) n FROM operational_incidents WHERE state='OPEN'")["n"])
+        pending_notification_count=int(self.repository.query_one("SELECT count(*) n FROM notification_outbox WHERE state IN ('PENDING','PUBLISHING','WAITING_RETRY','UNKNOWN')")["n"])
         state = derive_operational_state(github, execution,
             administratively_paused=paused, recovery_barrier=barrier_count > 0,
             projects_available=project_count > 0, eligible_work=False)
@@ -392,6 +407,8 @@ class ControlService:
             "recovery_barrier": barrier_count > 0,
             "recovery_barrier_count": barrier_count,
             "capacity_wait_count": capacity_wait_count,
+            "open_incident_count":open_incident_count,
+            "pending_notification_count":pending_notification_count,
             "project_count": project_count,
             "ready_worker_count": ready_workers,
             "daemon_available": True,

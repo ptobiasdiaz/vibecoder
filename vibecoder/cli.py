@@ -146,6 +146,9 @@ def build_parser() -> argparse.ArgumentParser:
     recovery.add_argument("recovery_args", nargs="+"); recovery.add_argument("--task"); recovery.add_argument("--json", action="store_true", dest="as_json")
     attempt = commands.add_parser("attempt", help="consulta intentos inmutables")
     attempt.add_argument("attempt_args", nargs="+"); attempt.add_argument("--kind", choices=("PLAN","TASK")); attempt.add_argument("--operation-id"); attempt.add_argument("--json", action="store_true", dest="as_json")
+    for name,label in (("incident","incidencias"),("notification","notificaciones")):
+        command=commands.add_parser(name,help=f"consulta {label} operativas")
+        setattr(command,"_vibecoder_resource",name);command.add_argument(f"{name}_args",nargs="+");command.add_argument("--state");command.add_argument("--json",action="store_true",dest="as_json")
     agent = commands.add_parser("agent", help="consulta agentes e historial local")
     agent.add_argument("agent_args", nargs="+"); agent.add_argument("--status", choices=("ACTIVE","ARCHIVED"))
     agent.add_argument("--revision", type=int); agent.add_argument("--issue", type=int)
@@ -344,6 +347,8 @@ def _generic_request(command: str, values: list[str], args: argparse.Namespace |
     if command == "recovery" and values==["list"]: return "recovery.list",{"task":args.task if args else None}
     if command == "recovery" and len(values)==2 and values[0]=="show": return "recovery.show",{"resolution":values[1]}
     if command == "attempt" and values==["list"]: return "attempt.list", {}
+    if command in {"incident","notification"} and values==["list"]:return f"{command}.list",{"state":args.state if args else None}
+    if command in {"incident","notification"} and len(values)==2 and values[0]=="show":return f"{command}.show",{command:values[1]}
     raise RuntimeError(f"acción de {command} no válida")
 
 def _agent_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
@@ -424,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
             operation, arguments = _worker_request(args)
         elif args.command == "agent":
             operation, arguments = _agent_request(args)
-        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery"}:
+        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery","incident","notification"}:
             operation, arguments = _generic_request(args.command, getattr(args, f"{args.command}_args"), args)
             if args.command == "attempt": arguments={"kind":args.kind,"operation_id":args.operation_id}
             if operation == "task.resolve" and not args.yes:
@@ -479,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
             _print_approval(args, result)
         elif args.command == "agent":
             _print_agent(args, result)
-        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery"}:
+        elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery","incident","notification"}:
             print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
         elif args.command == "pause":
             print("Pausa administrativa activa" if result["changed"] else "La pausa ya estaba activa")

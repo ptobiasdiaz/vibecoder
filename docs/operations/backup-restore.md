@@ -1,6 +1,10 @@
 # Backup y restauración en vibecoder 0.0.2
 
-Los backups oficiales conservan SQLite v12, configuración, secret store, agentes, historial, planes, diagnósticos y correcciones de propuestas, tareas, contadores, ledger, resoluciones administrativas, evidencias, esperas y reservas de capacidad, workspaces y storages de workers. Contienen credenciales sin cifrar: el directorio local es `0700` y cualquier exportación debe cifrarse y custodiarse como el original.
+Los backups oficiales conservan SQLite v13, configuración, secret store, agentes, historial, planes, diagnósticos y correcciones de propuestas, tareas, contadores, ledger, resoluciones administrativas, evidencias, esperas y reservas de capacidad, incidencias, outbox, workspaces y storages de workers. Contienen credenciales sin cifrar: el directorio local es `0700` y cualquier exportación debe cifrarse y custodiarse como el original.
+
+Una restauración no entrega automáticamente una notificación pendiente. Las
+barreras de restore tienen prioridad y una publicación remota se reconcilia
+mediante su marker antes de repetir cualquier efecto.
 
 ## Crear y verificar
 

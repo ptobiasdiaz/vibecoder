@@ -28,9 +28,10 @@
   conflictos Git y barreras normalmente solo persisten estado/label/audit.
 - **Componentes/impacto:** workflow, scheduler, ledger, comentarios y label
   projection; pérdida de operabilidad, no de datos.
-- **Propuesta/prioridad/hito:** incidentes persistentes y outbox determinista con
-  deduplicación y reconciliación en M08.5; alta.
-- **Aceptación/estado:** AC08-05–07; reproducible offline, pendiente.
+- **Solución/prioridad/hito:** incidencias, outbox determinista, ledger y
+  reconciliación por marcador en esquema v13; M08.5, alta.
+- **Aceptación/estado:** AC08-05–07 PASS offline; entrega GitHub real pendiente
+  de M08.7.
 
 ## DF02-03 — Sincronización horaria
 

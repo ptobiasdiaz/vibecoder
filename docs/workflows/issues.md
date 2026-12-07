@@ -51,3 +51,11 @@ PR: issue25-t4: Objetivo aprobado
 Tareas independientes parten del HEAD remoto verificado; dependientes heredan resultados de predecesores. Una colisión de rama se bloquea salvo que ledger, SHA, base y marcadores demuestren propiedad. No hay force-push, merge o cierre explícito automático.
 
 GitHub puede cerrar la Issue al fusionar humanamente un PR con referencia de cierre. Ese cierre no prueba que el plan esté completo: vibecoder sigue tareas pendientes y solo proyecta `completed` al satisfacer su estado real. Una Issue cerrada cuyo último plan ya terminó se desactiva conversacionalmente.
+
+## Incidencias automáticas
+
+El daemon puede publicar fallos, bloqueos, esperas de capacidad superiores a
+900 segundos y recuperaciones aunque `vibecoder:active` se haya retirado o la
+Issue esté cerrada. Esos avisos no reactivan ni reabren la Issue, no aprueban o
+cancelan planes y no son respuestas inferidas. Una incidencia estable genera
+como máximo un aviso inicial y, si este se confirmó, uno de recuperación.

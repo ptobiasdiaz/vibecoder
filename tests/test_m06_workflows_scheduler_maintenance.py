@@ -559,7 +559,7 @@ class M06WorkflowTests(unittest.TestCase):
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])
-        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],12)
+        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],13)
         self.repo.execute("INSERT INTO audit_events VALUES('after','test','test','test',NULL,'SUCCEEDED','{}',?)",(now,))
         restored=service.restore(created["id"],"test");self.assertTrue(restored["recovery_barrier"])
         self.assertIsNone(self.repo.query_one("SELECT 1 FROM audit_events WHERE id='after'"))

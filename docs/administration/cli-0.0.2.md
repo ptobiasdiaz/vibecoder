@@ -4,6 +4,18 @@ M07 conserva los comandos operativos de la línea validada y añade consultas de
 agentes permanentes. Las operaciones siguientes atraviesan el socket AF_UNIX
 del daemon; la CLI nunca abre SQLite.
 
+## Incidencias y notificaciones
+
+```bash
+vibecoder incident list --state OPEN --json
+vibecoder incident show INCIDENT_UUID --json
+vibecoder notification list --state UNKNOWN --json
+vibecoder notification show NOTIFICATION_UUID --json
+```
+
+Son consultas locales. No publican, borran ni resuelven entidades y no existe
+una opción para ignorar una publicación ambigua.
+
 ```bash
 vibecoder agent list PROJECT [--status ACTIVE|ARCHIVED] [--json]
 vibecoder agent show PROJECT AGENT [--revision N] [--json]

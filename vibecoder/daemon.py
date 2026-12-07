@@ -39,6 +39,7 @@ from .runtime_approval_server import RuntimeApprovalServer
 from .workflows_v1 import WorkflowService
 from .scheduler_v1 import PersistentScheduler
 from .maintenance_v1 import MaintenanceService
+from .incidents import IncidentService
 
 DEFAULT_DATABASE = Path("/var/lib/vibecoder/vibecoder.db")
 DEFAULT_SOCKET = Path("/run/vibecoder/control.sock")
@@ -219,7 +220,8 @@ class VibecoderDaemon:
                                     DEFAULT_PLUGIN_BINARIES / "codex", DEFAULT_CODEX_MANIFEST)})
         self.workers = workers
         workflows = WorkflowService(self.repository, identity, workers)
-        scheduler = PersistentScheduler(self.repository, workflows)
+        incidents = IncidentService(self.repository, workflows)
+        scheduler = PersistentScheduler(self.repository, workflows, incidents=incidents)
         scheduler.recover()
         maintenance = MaintenanceService(self.repository, self.database_path.parent,
                                          privileged_helper=launcher if self.worker_helper else None)
@@ -274,7 +276,8 @@ class VibecoderDaemon:
             workers = WorkerService(repository, plugins, self.workers_path, launcher,
                 provisioner, self.admin_gid,
                 {"codex": self.codex_installation or CodexInstallationManager(DEFAULT_PLUGIN_BINARIES / "codex", DEFAULT_CODEX_MANIFEST)})
-            scheduler = PersistentScheduler(repository, WorkflowService(repository, identity, workers))
+            workflows=WorkflowService(repository, identity, workers)
+            scheduler = PersistentScheduler(repository, workflows, incidents=IncidentService(repository,workflows))
             while not self.scheduler_stop.wait(1.0):
                 try: scheduler.cycle()
                 except Exception:

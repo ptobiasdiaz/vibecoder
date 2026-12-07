@@ -18,10 +18,11 @@ class PersistentScheduler:
     CAPACITY_BACKOFF_MAX_SECONDS = 300
 
     def __init__(self, repository: SQLiteRepository, workflows: Any, *, runner_id: str | None = None,
-                 lease_seconds: int = 120):
+                 lease_seconds: int = 120, incidents: Any = None):
         self.repository, self.workflows = repository, workflows
         self.runner_id = runner_id or f"daemon:{uuid.uuid4()}"
         self.lease_seconds = lease_seconds
+        self.incidents = incidents
 
     def ensure_poll_jobs(self) -> None:
         now = utc_now()
@@ -77,11 +78,15 @@ class PersistentScheduler:
 
     def cycle(self) -> dict[str, Any] | None:
         self._recover_expired_jobs()
+        if self.incidents is not None:self.incidents.observe()
         workers=getattr(self.workflows,"workers",None)
         if workers is not None and hasattr(workers,"progress_retirements"):
             workers.progress_retirements()
-        if self._blocked(): return None
-        self.ensure_poll_jobs(); job=self._claim()
+        if self._blocked():
+            if self._notification_blocked():return None
+            job=self._claim(notifications_only=True)
+        else:
+            self.ensure_poll_jobs();job=self._claim()
         if not job:return None
         heartbeat_stop, heartbeat_thread = self._start_lease_heartbeat(job)
         try:
@@ -138,21 +143,22 @@ class PersistentScheduler:
         # whose corresponding durable operation has confirmed success.
         remote=self.workflows.reconcile_unknown();local=self.workflows.reconcile_incomplete_tasks();changed=int(local.get("changed",0))
         conversations=self.workflows.reconcile_incomplete_conversations();changed+=int(conversations.get("changed",0))
+        notifications=self.incidents.reconcile_unknown() if self.incidents is not None else {"confirmed":0}
         for row in self.repository.query_all("SELECT j.id FROM scheduled_jobs j JOIN external_operations o ON o.source_id=j.source_id WHERE j.state='UNKNOWN' AND o.status='SUCCEEDED'"):
             self.repository.execute("UPDATE scheduled_jobs SET state='COMPLETED',updated_at=? WHERE id=?",(utc_now(),row["id"]));changed+=1
         self.repository.execute("INSERT INTO audit_events VALUES(?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),actor,"maintenance.reconcile","scheduler",None,"SUCCEEDED",f'{{"changed":{changed}}}',utc_now()))
         return {"changed":changed,"remote_confirmed":int(remote.get("confirmed",0)),"blocked":int(local.get("blocked",0)),
-                "conversations_requeued":int(conversations.get("requeued",0))}
+                "conversations_requeued":int(conversations.get("requeued",0)),"notifications_confirmed":int(notifications.get("confirmed",0))}
 
-    def _claim(self):
+    def _claim(self,notifications_only: bool=False):
         now=utc_now(); expires=(datetime.now(timezone.utc)+timedelta(seconds=self.lease_seconds)).isoformat(); token=str(uuid.uuid4())
         with self.repository.transaction():
             rows=self.repository.query_all("""SELECT j.* FROM scheduled_jobs j
-                WHERE j.state='PENDING' AND j.eligible_at<=?
+                WHERE j.state='PENDING' AND j.eligible_at<=? AND (?=0 OR j.kind='PUBLISH_NOTIFICATION')
                 AND (j.kind<>'POLL_PROJECT' OR NOT EXISTS(
                     SELECT 1 FROM scheduled_jobs active WHERE active.kind='POLL_PROJECT'
                     AND active.source_id=j.source_id AND active.state='RUNNING'))
-                ORDER BY j.priority DESC,j.created_at,j.id LIMIT 100""",(now,))
+                ORDER BY j.priority DESC,j.created_at,j.id LIMIT 100""",(now,1 if notifications_only else 0))
             for row in rows:
                 reservation=None
                 if row["kind"]=="EXECUTE_TASK":
@@ -255,6 +261,7 @@ class PersistentScheduler:
         if job["kind"]=="INTERPRET_MESSAGE":return self.workflows.interpret_message(str(job["source_id"]))
         if job["kind"]=="RESPOND_DELEGATION":return self.workflows.respond_delegation(str(job["source_id"]))
         if job["kind"]=="PUBLISH_CONVERSATION":return self.workflows.publish_conversation(str(job["source_id"]))
+        if job["kind"]=="PUBLISH_NOTIFICATION" and self.incidents is not None:return self.incidents.publish(str(job["source_id"]))
         raise ValueError(f"tipo de job no soportado: {job['kind']}")
 
     def _finish(self,job,state,error):
@@ -266,5 +273,11 @@ class PersistentScheduler:
         barrier=self.repository.query_one("SELECT 1 FROM recovery_barriers WHERE status='ACTIVE' LIMIT 1")
         github=self.repository.query_one("SELECT status FROM github_identity WHERE singleton=1")
         return bool(paused or barrier or not github or github["status"]!="ONLINE")
+
+    def _notification_blocked(self):
+        paused=self.repository.query_one("SELECT 1 FROM operational_pauses WHERE released_at IS NULL LIMIT 1")
+        restore=self.repository.query_one("SELECT 1 FROM recovery_barriers WHERE status='ACTIVE' AND reason LIKE 'restauración %' LIMIT 1")
+        github=self.repository.query_one("SELECT status FROM github_identity WHERE singleton=1")
+        return bool(paused or restore or not github or github["status"]!="ONLINE")
 
     def _barrier(self,reason):self.repository.execute("INSERT INTO recovery_barriers VALUES(?,?, 'ACTIVE',?,NULL,NULL)",(str(uuid.uuid4()),reason,utc_now()))

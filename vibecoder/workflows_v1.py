@@ -1305,11 +1305,13 @@ class WorkflowService:
         if self.repository.query_one("SELECT 1 FROM conversation_publications WHERE github_comment_id=?",(int(remote_id),)) or self.repository.query_one("SELECT 1 FROM workflow_publications WHERE github_comment_id=?",(int(remote_id),)) or self.repository.query_one("SELECT 1 FROM external_operations WHERE kind='GITHUB_COMMENT' AND remote_reference=? AND source_type='issue-label'",(str(remote_id),)):return True
         conversation=re.search(r"<!-- vibecoder:conversation:([0-9a-f-]{36}) -->",body)
         if conversation and self.repository.query_one("SELECT 1 FROM conversation_publications WHERE id=? AND status IN ('INTENDED','UNKNOWN','SUCCEEDED')",(conversation.group(1),)):return True
+        incident=re.search(r"<!-- vibecoder:incident-notification:([0-9a-f-]{36}) -->",body)
+        if incident and self.repository.query_one("SELECT 1 FROM notification_outbox WHERE id=?",(incident.group(1),)):return True
         plan=re.search(r"<!-- vibecoder:plan:([0-9a-f-]{36}) -->",body)
         return bool(plan and self.repository.query_one("SELECT 1 FROM workflow_publications WHERE plan_revision_id=?",(plan.group(1),)))
     @staticmethod
     def _has_reserved_publication_marker(body):
-        return bool(re.search(r"<!--\s*vibecoder:(?:plan|conversation|notice):",body,re.IGNORECASE))
+        return bool(re.search(r"<!--\s*vibecoder:(?:plan|conversation|notice|incident-notification):",body,re.IGNORECASE))
     def _reject_conversation_message(self,remote_id,reason):
         now=utc_now()
         self.repository.execute("""UPDATE conversation_requests SET state='REJECTED',error_category=?,updated_at=?

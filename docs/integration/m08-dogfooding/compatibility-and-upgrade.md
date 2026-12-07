@@ -2,18 +2,17 @@
 
 ## Estado y migración
 
-Desde M08.3 el runtime utiliza schema v12/product line `vibecoder-0.0.2` y migra
-transaccionalmente v9→v10→v11→v12, v10→v11→v12 o v11→v12. M08 preserva instalaciones 0.0.2, a
+Desde M08.5 el runtime utiliza schema v13/product line `vibecoder-0.0.2` y migra
+transaccionalmente v9→v10→v11→v12→v13 y desde cada versión intermedia. M08 preserva instalaciones 0.0.2, a
 diferencia del corte M06→M07.
 
 M08.1 añadió schema v10 para resoluciones y auditoría; M08.2 añade v11 para
 esperas y reservas de capacidad; M08.3 añade v12 para validación y corrección
-durable de planes. M08.5 puede requerir otra migración para la
-outbox. El migrador actual:
+durable de planes; M08.5 añade v13 para incidencias y outbox. El migrador actual:
 
-- clasifica v9, v10 y v11 como orígenes soportados;
+- clasifica v9, v10, v11 y v12 como orígenes soportados;
 - aplica cada script versionado en una transacción inmediata;
-- publica metadata v12 únicamente al confirmar la cadena completa;
+- publica metadata v13 únicamente al confirmar la cadena completa;
 - preserva UUID, historia, numeración, estados, UNKNOWN, ledger y barreras;
 - no interprete la migración como reconciliación.
 

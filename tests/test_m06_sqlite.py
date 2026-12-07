@@ -24,7 +24,7 @@ class SQLiteTests(unittest.TestCase):
 
     def test_initializes_schema_two_and_integrity(self):
         db = SQLiteRepository(self.path)
-        self.assertEqual(db.schema_version, 12)
+        self.assertEqual(db.schema_version, 13)
         self.assertEqual(db.integrity_check(), ["ok"])
         db.close()
         self.assertEqual(classify_database(self.path), DatabaseKind.CURRENT)
@@ -114,6 +114,8 @@ class SQLiteTests(unittest.TestCase):
         connection=sqlite3.connect(self.path)
         try:
             connection.execute("PRAGMA foreign_keys=OFF")
+            connection.execute("DROP TABLE notification_outbox")
+            connection.execute("DROP TABLE operational_incidents")
             connection.execute("DROP TABLE planning_validation_proposals")
             connection.execute("DROP TABLE planning_validation_operations")
             for column in ("planning_context_json","invalid_plan_json","planning_diagnostics_json","planning_correction_count"):
@@ -131,7 +133,7 @@ class SQLiteTests(unittest.TestCase):
         finally:connection.close()
         self.assertEqual(classify_database(self.path),DatabaseKind.MIGRATABLE)
         migrated=SQLiteRepository(self.path)
-        self.assertEqual(migrated.schema_version,12)
+        self.assertEqual(migrated.schema_version,13)
         self.assertEqual(migrated.query_one("SELECT status FROM recovery_barriers WHERE id='barrier'")["status"],"ACTIVE")
         self.assertEqual(migrated.integrity_check(),["ok"])
         self.assertEqual(migrated.query_all("PRAGMA foreign_key_check"),[])
@@ -154,7 +156,28 @@ class SQLiteTests(unittest.TestCase):
             self.assertIsNone(check.execute("SELECT name FROM sqlite_master WHERE name='partial_v12'").fetchone())
         finally:check.close()
         migrated=SQLiteRepository(self.path)
-        self.assertEqual(migrated.schema_version,12)
+        self.assertEqual(migrated.schema_version,13)
         self.assertIsNotNone(migrated.query_one("SELECT name FROM sqlite_master WHERE name='planning_validation_operations'"))
+        migrated.close()
+
+    def test_migrates_v12_to_v13_atomically_without_historical_notifications(self):
+        root=Path(__file__).parents[1]/"vibecoder"/"migrations"
+        connection=sqlite3.connect(self.path)
+        try:
+            for name in ("0009_schema.sql","0010_unknown_recovery.sql","0011_scheduler_capacity.sql","0012_plan_validation.sql"):
+                connection.executescript((root/name).read_text(encoding="utf-8"))
+        finally:connection.close()
+        bad=Path(self.tmp.name)/"bad-v13.sql";bad.write_text("BEGIN IMMEDIATE; CREATE TABLE partial_v13(id); SELECT * FROM absent; COMMIT;",encoding="utf-8")
+        with patch("vibecoder.sqlite.MIGRATION_12_13_FILE",bad):
+            with self.assertRaises(sqlite3.DatabaseError):SQLiteRepository(self.path)
+        check=sqlite3.connect(self.path)
+        try:
+            self.assertEqual(check.execute("SELECT schema_version FROM schema_metadata").fetchone()[0],12)
+            self.assertIsNone(check.execute("SELECT name FROM sqlite_master WHERE name='partial_v13'").fetchone())
+        finally:check.close()
+        migrated=SQLiteRepository(self.path)
+        self.assertEqual(migrated.schema_version,13)
+        self.assertEqual(migrated.query_all("SELECT * FROM operational_incidents"),[])
+        self.assertEqual(migrated.query_all("SELECT * FROM notification_outbox"),[])
         migrated.close()
 

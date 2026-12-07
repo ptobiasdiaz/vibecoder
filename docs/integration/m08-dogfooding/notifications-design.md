@@ -1,6 +1,6 @@
 # Diseño de notificaciones deterministas de incidencias
 
-M08.5 añadirá incidentes persistentes separados de intentos y una outbox de
+M08.5 añade incidentes persistentes separados de intentos y una outbox de
 comentarios. El daemon renderiza plantillas; no hay inferencia ni requisito de
 worker. La Issue del plan/tarea es el destino incluso si está inactiva o cerrada
 cuando el aviso se refiere a trabajo previamente aprobado.
@@ -9,8 +9,7 @@ cuando el aviso se refiere a trabajo previamente aprobado.
 |---|---|---|
 | fallo transitorio | primera categoría relevante de una tarea | un aviso por incidente/categoría; estado, efecto y retry |
 | cuota | transición a `WAITING_RETRY/QUOTA` | próximo retry y ausencia de acción inmediata |
-| capacidad | espera supera umbral propuesto de 2 minutos | agentes/tareas afectados, sin crear aviso por intento |
-| capacidad prolongada | sigue sin capacidad a 15 min y luego cada 6 h | actualización acotada del incidente |
+| capacidad | `capacity_waits` supera 900 segundos continuos | tarea/agente afectados, sin crear aviso por intento |
 | fallo definitivo | transición terminal funcional/permanente | categoría, consecuencias y comandos realmente disponibles |
 | conflicto Git | rama/ancestría/propiedad no demostrable | bloqueo, no force-push, intervención requerida |
 | dependencia bloqueada | prerequisito terminal impide progreso | una vez por conjunto estable de blockers |
@@ -44,5 +43,15 @@ identidad lógica responsable (`main` para avisos de coordinación), no worker.
 - cambios de Issue activa/cerrada no eliminan avisos de trabajo aprobado;
 - no se sugieren `retry` o resolución si inspección los rechaza.
 
-Los umbrales son propuestas para M08.5 y deberán quedar configurados y probados;
-no son comportamiento de M08.0.
+El umbral efectivo es constante, centralizado y probado con reloj controlado:
+900 segundos. No hay recordatorios periódicos: un episodio genera como máximo
+un aviso inicial y, si fue publicado, uno de recuperación.
+
+## Implementación
+
+`operational_incidents` conserva identidad, episodio, categoría, severidad y
+estado. `notification_outbox` conserva payload, hash, marker, entrega y enlace
+al ledger. Triggers protegen payload e identidades. Los jobs
+`PUBLISH_NOTIFICATION` usan prioridad 5 y no consumen capacidad de agente. Las
+barreras de ejecución permiten informar de su propia incidencia; una pausa,
+GitHub offline o una barrera de restore impiden el envío.

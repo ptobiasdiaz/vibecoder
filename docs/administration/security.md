@@ -6,6 +6,10 @@
 - El PAT global vive como secreto referenciado, no como valor en SQLite, argumentos, logs o contratos de plugins.
 - La autorización GitHub usa ID numérico y eventos concretos. Texto, firmas o snapshots de labels no autorizan.
 - Planes, aprobaciones, cancelaciones y merges requieren acciones humanas verificables. El proveedor nunca los autoriza.
+- Las notificaciones son plantillas del daemon. Persisten códigos públicos
+  acotados, referencias y estados confirmados; nunca excepciones completas,
+  PAT, credenciales, tokens, rutas privadas, entornos, prompts o rollouts.
+  Ledger y marker, no la firma visible, identifican comentarios propios.
 - Cada worker usa UID, storage, `CODEX_HOME` y unidad systemd propios. No existe afinidad con agentes ni transferencia de credenciales/sesiones.
 - Conversación y planificación usan sandbox de solo lectura; implementación usa `workspace-write` confinado. Ningún worker recibe PAT, SQLite o socket administrativo.
 - Leases, generaciones de fencing y `UNKNOWN` impiden resultados tardíos, dobles ejecuciones y retries ciegos.

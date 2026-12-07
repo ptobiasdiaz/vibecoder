@@ -39,6 +39,7 @@ class TemporalDiagnostics:
         self.clock = clock or SystemClock()
         self.boot_id = boot_id or str(uuid.uuid4())
         self._previous: ClockSample | None = None
+        self._stable_after_discontinuity = 0
 
     def observe_local(self) -> dict:
         current = ClockSample(self.clock.utc_now(), self.clock.monotonic())
@@ -52,8 +53,16 @@ class TemporalDiagnostics:
         self._previous = current
         row = self.status()
         if discontinuity is not None:
+            self._stable_after_discontinuity = 0
             severity = "UNSAFE" if abs(discontinuity) >= UNSAFE_OFFSET_SECONDS else "DEGRADED"
             self._persist(severity,"LOCAL_DISCONTINUITY",current.utc,None,None,discontinuity)
+        elif row["status"] in {"DEGRADED","UNSAFE"}:
+            # Two coherent intervals can clear the global discontinuity hold.
+            # The result is UNKNOWN, never HEALTHY: only remote evidence can
+            # establish synchronization.
+            self._stable_after_discontinuity += 1
+            if self._stable_after_discontinuity >= 2:
+                self._persist("UNKNOWN","LOCAL_STABLE_AFTER_DISCONTINUITY",current.utc,None,None,None)
         elif row["status"] == "UNKNOWN":
             self._persist("UNKNOWN","LOCAL_ONLY",current.utc,None,None,None)
         return self.status()
@@ -67,6 +76,7 @@ class TemporalDiagnostics:
         offset = (remote_utc-midpoint).total_seconds()
         magnitude = max(0.0,abs(offset)-uncertainty)
         state = "UNSAFE" if magnitude >= UNSAFE_OFFSET_SECONDS else "DEGRADED" if magnitude >= WARNING_OFFSET_SECONDS else "HEALTHY"
+        self._stable_after_discontinuity = 0
         self._persist(state,"HTTP_DATE",local_after,offset,uncertainty,None)
         return self.status()
 

@@ -60,6 +60,11 @@ class ClockDiagnosticTests(unittest.TestCase):
     def test_discontinuity_is_detected_but_does_not_authorize_anything(self):
         self.diag.observe_local();self.clock.advance(120,1);result=self.diag.observe_local()
         self.assertEqual(result["status"],"UNSAFE");self.assertGreater(result["last_discontinuity_seconds"],60)
+    def test_two_stable_intervals_recover_unsafe_to_unknown_not_healthy(self):
+        self.diag.observe_local();self.clock.advance(120,1);self.assertEqual(self.diag.observe_local()["status"],"UNSAFE")
+        self.clock.advance(1,1);self.assertEqual(self.diag.observe_local()["status"],"UNSAFE")
+        self.clock.advance(1,1);result=self.diag.observe_local()
+        self.assertEqual((result["status"],result["source"]),("UNKNOWN","LOCAL_STABLE_AFTER_DISCONTINUITY"))
     def test_remote_estimate_has_uncertainty_and_thresholds_are_diagnostic(self):
         before=self.clock.utc_now();after=before+timedelta(seconds=2);remote=before+timedelta(seconds=32)
         result=self.diag.observe_remote(remote,local_before=before,local_after=after)

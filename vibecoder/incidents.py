@@ -195,7 +195,13 @@ class IncidentService:
         try:remote=api.post_comment(token,item["canonical_name"],int(item["issue_number"]),item["payload"])
         except Exception as exc:
             now=utc_now();safe=bool(getattr(exc,"safe_to_retry",False));state="WAITING_RETRY" if safe else "UNKNOWN";category=str(getattr(exc,"category","DELIVERY_AMBIGUOUS" if not safe else "DELIVERY_TRANSIENT"))
-            next_attempt=(datetime.fromisoformat(now)+timedelta(seconds=60)).isoformat() if safe else None
+            requested_delay=getattr(exc,"retry_after",None)
+            try:requested_delay=int(requested_delay) if requested_delay is not None else 0
+            except (TypeError,ValueError):requested_delay=0
+            # Never contradict a longer server-mandated delay. Invalid or
+            # absent values retain the established safe minimum.
+            retry_delay=max(60,requested_delay)
+            next_attempt=(datetime.fromisoformat(now)+timedelta(seconds=retry_delay)).isoformat() if safe else None
             category=self._safe_code(category) or "DELIVERY_ERROR";self.workflows._external_status(operation,"FAILED" if safe else "UNKNOWN");self.repository.execute("UPDATE notification_outbox SET state=?,attempts=attempts+1,error_category=?,next_attempt_at=?,updated_at=? WHERE id=?",(state,category,next_attempt,now,notification_id))
             if safe:self.repository.execute("INSERT OR IGNORE INTO scheduled_jobs VALUES(?,?,?,?,?,'PENDING',5,?,0,?,?,?)",(str(uuid.uuid4()),item["project_id"],"PUBLISH_NOTIFICATION","notification",notification_id,next_attempt,f"publish-notification:{notification_id}:retry:{int(item['attempts'])+1}",now,now))
             return self.get_notification(notification_id)

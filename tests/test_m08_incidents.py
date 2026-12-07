@@ -55,6 +55,13 @@ class IncidentNotificationTests(unittest.TestCase):
         self.capacity_wait();self.incidents.observe("2026-01-01T00:15:00+00:00");item=self.repo.query_one("SELECT * FROM notification_outbox");self.api.post_comment=lambda *args:(_ for _ in ()).throw(PreSendFailure())
         result=self.incidents.publish(item["id"]);self.assertEqual((result["state"],result["error_category"]),("WAITING_RETRY","GITHUB_RATE_LIMIT"));self.assertIsNotNone(result["next_attempt_at"]);self.assertEqual(self.repo.query_one("SELECT count(*) n FROM scheduled_jobs WHERE kind='PUBLISH_NOTIFICATION'")["n"],2)
 
+    def test_rate_limit_retry_after_is_respected_when_longer_than_default(self):
+        class RateLimited(RuntimeError):
+            safe_to_retry=True;category="GITHUB_RATE_LIMIT";retry_after=300
+        self.capacity_wait();self.incidents.observe("2026-01-01T00:15:00+00:00");item=self.repo.query_one("SELECT * FROM notification_outbox");self.api.post_comment=lambda *args:(_ for _ in ()).throw(RateLimited())
+        before=datetime.now(timezone.utc);result=self.incidents.publish(item["id"]);scheduled=datetime.fromisoformat(result["next_attempt_at"])
+        self.assertGreaterEqual((scheduled-before).total_seconds(),299)
+
     def test_unknown_task_and_definitive_planning_failure_are_correlated(self):
         self.repo.execute("UPDATE tasks SET status='BLOCKED' WHERE id=?",(self.task["id"],));self.repo.execute("INSERT INTO workflow_attempts(id,operation_kind,operation_id,attempt_number,status,failure_class,error_category,requested_by,created_at,updated_at) VALUES('attempt','TASK',?,1,'UNKNOWN','AMBIGUOUS','DAEMON_RESTART','test',?,?)",(self.task["id"],NOW,NOW));self.incidents.observe(NOW);self.incidents.observe(NOW)
         self.assertEqual(self.repo.query_one("SELECT count(*) n FROM operational_incidents WHERE category='EXECUTION_UNKNOWN'")["n"],1)

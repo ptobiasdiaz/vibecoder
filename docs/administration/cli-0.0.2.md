@@ -35,6 +35,12 @@ tarea. `agent show` incluye asignaciones, operaciones aprobadas y eventos de
 ciclo de vida. Estas vistas son solo de consulta: no modifican agentes, no
 acceden directamente a SQLite y no inician inferencia.
 
+Desde M08.3, `workflow status --json` incluye `planning_validations`: identidad
+de la operación, estado, correcciones usadas/máximas, diagnósticos, categoría
+de fallo y revisión válida resultante. Permite distinguir una propuesta
+inválida, una corrección pendiente y el agotamiento del presupuesto sin abrir
+SQLite ni iniciar otra inferencia.
+
 M07.5 añade a `workflow status` dos colecciones de diagnóstico de solo lectura:
 `conversations` muestra Issue, estado, destinatario, intentos y error; y
 `delegations` conserva la correlación main→especialista. La conversación se
@@ -112,7 +118,7 @@ servicios ni elimina barreras: solo impide trabajo nuevo.
 Una referencia `issue25-t4` solo es inequívoca si existe un único candidato en
 los proyectos registrados. Ante colisión se rechaza la resolución; use el UUID
 que muestra `workflow status --json`.
-# Recuperación administrativa de UNKNOWN (introducida en schema v10; runtime actual v11)
+# Recuperación administrativa de UNKNOWN (introducida en schema v10; runtime actual v12)
 
 ```bash
 sudo vibecoder task inspect TASK

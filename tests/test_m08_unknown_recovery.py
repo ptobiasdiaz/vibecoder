@@ -74,7 +74,7 @@ class RecoveryTests(unittest.TestCase):
         if external_unknown:self.db.execute("INSERT INTO external_operations VALUES('external','GIT_PUSH','task',?,'external-key','hash','UNKNOWN',NULL,'{}',?,?)",(self.task["id"],NOW,NOW))
 
     def test_new_database_is_v10_and_has_immutable_audit(self):
-        self.assertEqual(self.db.schema_version,11);self.assertEqual(self.db.integrity_check(),["ok"])
+        self.assertEqual(self.db.schema_version,12);self.assertEqual(self.db.integrity_check(),["ok"])
         self.assertEqual(list(self.db.connection.execute("PRAGMA foreign_key_check")),[])
 
     def test_migrates_historical_v9_atomically_and_preserves_unknown(self):
@@ -83,7 +83,7 @@ class RecoveryTests(unittest.TestCase):
         finally:con.close()
         self.assertEqual(classify_database(path),DatabaseKind.MIGRATABLE)
         migrated=SQLiteRepository(path)
-        self.assertEqual(migrated.schema_version,11);self.assertIsNotNone(migrated.query_one("SELECT name FROM sqlite_master WHERE name='administrative_resolutions'"));migrated.close()
+        self.assertEqual(migrated.schema_version,12);self.assertIsNotNone(migrated.query_one("SELECT name FROM sqlite_master WHERE name='administrative_resolutions'"));migrated.close()
 
     def test_failed_migration_rolls_back_without_partial_schema(self):
         path=self.root/"failure-v9";con=sqlite3.connect(path)
@@ -105,7 +105,10 @@ class RecoveryTests(unittest.TestCase):
         finally:target.close()
         con=sqlite3.connect(path)
         try:
-            con.execute("PRAGMA foreign_keys=OFF");con.execute("DROP TABLE worker_capacity_reservations");con.execute("DROP TABLE capacity_waits");con.execute("DROP TABLE administrative_resolution_checks");con.execute("DROP TABLE administrative_resolutions")
+            con.execute("PRAGMA foreign_keys=OFF");con.execute("DROP TABLE planning_validation_proposals");con.execute("DROP TABLE planning_validation_operations")
+            for column in ("planning_context_json","invalid_plan_json","planning_diagnostics_json","planning_correction_count"):
+                con.execute(f"ALTER TABLE conversation_requests DROP COLUMN {column}")
+            con.execute("DROP TABLE worker_capacity_reservations");con.execute("DROP TABLE capacity_waits");con.execute("DROP TABLE administrative_resolution_checks");con.execute("DROP TABLE administrative_resolutions")
             con.execute("ALTER TABLE schema_metadata RENAME TO metadata_v10")
             con.execute("CREATE TABLE schema_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version=9),product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'))")
             con.execute("INSERT INTO schema_metadata VALUES(1,9,'vibecoder-0.0.2')");con.execute("DROP TABLE metadata_v10");con.commit()

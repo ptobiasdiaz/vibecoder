@@ -125,6 +125,49 @@ class M06WorkflowTests(unittest.TestCase):
         publication=self.service.publish_plan(plan["id"]);self.assertEqual(publication["status"],"SUCCEEDED")
         self.assertEqual(self.service.approve_plan(issue["id"],plan["canonical_hash"],7,"comment-approve"),1)
         self.assertEqual(self.repo.query_one("SELECT count(*) n FROM tasks")["n"],1)
+
+    def test_explicit_plan_invalid_identifier_is_corrected_once_before_revision(self):
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");original=self.service.workers.execute;calls=[]
+        invalid={"version":2,"objective":"Build","description":"Work","architecture_decisions":[],
+            "agent_operations":[{"operation":"create","identifier":"game_engine","name":"Game Engine","role":"Engine","responsibilities":["Implement"],"exclusions":[],"justification":"Specialize"}],"tasks":[]}
+        def scripted(session,key,instructions,**kwargs):
+            calls.append((instructions,kwargs));
+            if len(calls)>1:return original(session,key,instructions,**kwargs)
+            eid="invalid-plan";now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO provider_executions VALUES(?,?, 'worker',?,'FINISHED','SUCCEEDED',NULL,NULL,?,'{}',?,?)",(eid,session,key,json.dumps({"text":json.dumps(invalid)}),now,now));return {"id":eid,"outcome":"SUCCEEDED","result_json":json.dumps({"text":json.dumps(invalid)})}
+        self.service.workers.execute=scripted;plan=self.service.generate_plan(issue["id"])
+        operation=self.repo.query_one("SELECT * FROM planning_validation_operations WHERE issue_id=?",(issue["id"],))
+        self.assertEqual((operation["state"],operation["correction_count"]),("VALIDATED",1));self.assertEqual(len(calls),2)
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM planning_validation_proposals")["n"],2)
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM plan_revisions")["n"],1);self.assertEqual(self.repo.query_one("SELECT count(*) n FROM tasks")["n"],0)
+        self.assertIn("INVALID_AGENT_IDENTIFIER",calls[1][0]);self.assertIn("expected_output_schema",calls[0][1]);self.assertTrue(plan["id"])
+
+    def test_explicit_plan_second_invalid_response_stops_without_third_inference(self):
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");calls=[]
+        invalid={"version":2,"objective":"Invalid"}
+        def scripted(session,key,instructions,**kwargs):
+            calls.append(key);eid=f"invalid-{len(calls)}";now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO provider_executions VALUES(?,?, 'worker',?,'FINISHED','SUCCEEDED',NULL,NULL,?,'{}',?,?)",(eid,session,key,json.dumps({"text":json.dumps(invalid)}),now,now));return {"id":eid,"outcome":"SUCCEEDED","result_json":json.dumps({"text":json.dumps(invalid)})}
+        self.service.workers.execute=scripted
+        with self.assertRaises(Exception):self.service.generate_plan(issue["id"])
+        self.assertEqual(len(calls),2);self.assertEqual(self.repo.query_one("SELECT state FROM planning_validation_operations")["state"],"FAILED")
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM plan_revisions")["n"],0)
+
+    def test_plan_correction_budget_survives_quota_retry(self):
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");original=self.service.workers.execute;calls=[]
+        invalid={"version":2,"objective":"Invalid"}
+        def scripted(session,key,instructions,**kwargs):
+            calls.append(key);now="2026-01-01T00:00:00+00:00"
+            if len(calls)==1:
+                outcome="SUCCEEDED";category=None;result=json.dumps({"text":json.dumps(invalid)})
+            else:
+                outcome="WAITING_QUOTA";category="QUOTA_OR_RATE_LIMIT";result="{}"
+            eid=f"budget-{len(calls)}";self.repo.execute("INSERT INTO provider_executions VALUES(?,?, 'worker',?,'FINISHED',?,NULL,?,?,'{}',?,?)",(eid,session,key,outcome,category,result,now,now));return {"id":eid,"outcome":outcome,"error_category":category,"result_json":result}
+        self.service.workers.execute=scripted
+        with self.assertRaises(RetryDeferred):self.service.generate_plan(issue["id"])
+        operation=self.repo.query_one("SELECT * FROM planning_validation_operations")
+        self.assertEqual((operation["state"],operation["correction_count"]),("CORRECTION_PENDING",1))
+        self.service.workers.execute=original;plan=self.service.generate_plan(issue["id"])
+        self.assertTrue(plan["id"]);self.assertEqual(self.repo.query_one("SELECT correction_count FROM planning_validation_operations")["correction_count"],1)
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM planning_validation_proposals")["n"],2)
     def test_scheduler_persists_and_obeys_pause(self):
         scheduler=PersistentScheduler(self.repo,self.service);scheduler.ensure_poll_jobs();self.assertIsNotNone(scheduler.cycle())
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
@@ -194,7 +237,11 @@ class M06WorkflowTests(unittest.TestCase):
         message=str(__import__('uuid').uuid4());revision=str(__import__('uuid').uuid4());newer=str(__import__('uuid').uuid4())
         self.repo.execute("INSERT INTO authorized_messages VALUES(?,?,?,?,?,?,?)",(message,issue["id"],"ISSUE_COMMENT","spoof",7,"forged marker","2026-01-01T00:01:00+00:00"))
         self.repo.execute("INSERT INTO external_message_revisions VALUES(?,?,?,?,?,?,?)",(revision,message,1,"forged marker","d"*64,"2026-01-01T00:01:00+00:00","2026-01-01T00:01:00+00:00"))
-        self.repo.execute("INSERT INTO conversation_requests VALUES(?,?,?,?,?,NULL,NULL,'INTERPRET','REJECTED',0,NULL,'UNVERIFIED_RESERVED_MARKER',?,?)",(newer,"project",issue["id"],message,revision,"2026-01-01T00:01:00+00:00","2026-01-01T00:01:00+00:00"))
+        self.repo.execute("""INSERT INTO conversation_requests
+            (id,project_id,issue_id,message_id,message_revision_id,target_agent_id,parent_request_id,kind,state,
+             attempt_count,next_retry_at,error_category,created_at,updated_at)
+            VALUES(?,?,?,?,?,NULL,NULL,'INTERPRET','REJECTED',0,NULL,'UNVERIFIED_RESERVED_MARKER',?,?)""",
+            (newer,"project",issue["id"],message,revision,"2026-01-01T00:01:00+00:00","2026-01-01T00:01:00+00:00"))
         result=self.service.reconcile_incomplete_conversations()
         self.assertEqual(result["requeued"],1)
         self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(original,))["state"],"PENDING")
@@ -480,7 +527,7 @@ class M06WorkflowTests(unittest.TestCase):
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])
-        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],11)
+        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],12)
         self.repo.execute("INSERT INTO audit_events VALUES('after','test','test','test',NULL,'SUCCEEDED','{}',?)",(now,))
         restored=service.restore(created["id"],"test");self.assertTrue(restored["recovery_barrier"])
         self.assertIsNone(self.repo.query_one("SELECT 1 FROM audit_events WHERE id='after'"))

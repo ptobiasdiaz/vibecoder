@@ -4,8 +4,8 @@ Ningún escenario está superado en M08.0.
 
 | AC | Incidencia/requisito | Componente e hito | Evidencia offline | Live M08.7 | Garantía M07 afectada |
 |---|---|---|---|---|---|
-| AC08-01 | plan con agente inválido no elegible | planner, M08.3 | contrato/schema/domain | focalizada | aprobación exacta |
-| AC08-02 | corrección sin duplicados/referencias rotas | planner, M08.3 | intentos + materialización | no imprescindible | atomicidad |
+| AC08-01 | plan con agente inválido no elegible | planner, M08.3 | PASS offline: dominio/schema/rutas de plan | focalizada | aprobación exacta |
+| AC08-02 | corrección sin duplicados/referencias rotas | planner, M08.3 | PASS offline: diagnóstico + corrección completa acotada | no imprescindible | atomicidad |
 | AC08-03 | Unicode Markdown correcto | render, M08.4 | snapshots UTF-8 | comentario real | conversación/PR |
 | AC08-04 | render no cambia digest | render, M08.4 | hash antes/después | no | revisión inmutable |
 | AC08-05 | fallo notificado sin inferencia | outbox, M08.5 | adapter GitHub | sí | identidad main |
@@ -26,13 +26,13 @@ Ningún escenario está superado en M08.0.
 | AC08-20 | skew no pierde acción | clock, M08.6 | reloj ±/eventos | sí | labels autorizadas |
 | AC08-21 | skew no aprueba obsoleta | clock, M08.6 | revisión superseded | sí | aprobación exacta |
 | AC08-22 | sincronía recupera procesamiento | clock, M08.6 | reinicio/reconcile | sí | polling |
-| AC08-23 | no propone verificación incompatible | planner, M08.3 | planes sintéticos | conversación focal | contrato v2 |
-| AC08-24 | implementación sin cambios falla | workflow, M08.3 | `NO_CHANGES` | no | resultado Git |
+| AC08-23 | no propone verificación incompatible | planner, M08.3 | PASS offline: prompts de todas las rutas; obediencia live pendiente | conversación focal | contrato v2 |
+| AC08-24 | implementación sin cambios falla | workflow, M08.3 | PASS offline: `NO_CHANGES` conservado | no | resultado Git |
 | AC08-25 | actualización conserva v9 | migration, M08.1–7 | PASS offline: fixture v9 | VM desarrollo/trabajo | SQLite autoridad |
 | AC08-26 | identidades/historia/números/ledger | migration, M08.1–7 | PASS offline: migración aditiva/FK | sí | M07.1–M07.8 |
 | AC08-27 | update no limpia UNKNOWN | migration, M08.1–7 | PASS offline: fixture UNKNOWN poblado | tareas reales | barreras |
 | AC08-28 | backup preserva resoluciones | recovery, M08.1 | PASS offline: SQLite íntegro en backup | focalizada | recuperación |
-| AC08-29 | regresión completa | todos, M08.7 | PASS parcial M08.2: suite offline completa | smoke | todas |
+| AC08-29 | regresión completa | todos, M08.7 | PASS parcial M08.3: 313 pruebas offline | smoke | todas |
 | AC08-30 | tareas reales recuperables si es seguro | recovery, M08.7 | evidencia complementaria | obligatoria | UNKNOWN/fencing |
 
 ## Cobertura transversal

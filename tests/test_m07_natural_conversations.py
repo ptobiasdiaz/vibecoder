@@ -133,14 +133,20 @@ class NaturalConversationTests(unittest.TestCase):
         result=self.service.reconcile_incomplete_conversations();self.assertEqual(result,{"changed":1,"requeued":1})
         self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"PENDING")
 
-    def test_invalid_derived_plan_rolls_back_and_marks_request_failed(self):
-        request=self.ingest();self.workers.push({"version":1,"intent":"PLAN","plan":{"version":2,"objective":"Invalid"}})
-        with self.assertRaises(ValidationError):self.service.interpret_message(request)
+    def test_invalid_derived_plan_gets_one_controlled_correction(self):
+        request=self.ingest();self.workers.push({"version":1,"intent":"PLAN","plan":{"version":2,"objective":"Invalid"}});self.workers.push(self.plan())
+        self.service.interpret_message(request)
         row=self.repo.query_one("SELECT state,error_category FROM conversation_requests WHERE id=?",(request,))
-        self.assertEqual((row["state"],row["error_category"]),("FAILED","DERIVED_OPERATION_INVALID"));self.assertEqual(self.repo.query_one("SELECT count(*) n FROM plan_revisions")["n"],0)
-        self.repo.execute("UPDATE scheduled_jobs SET state='FAILED' WHERE source_id=?",(request,))
-        self.assertEqual(self.service.reconcile_incomplete_conversations(),{"changed":1,"requeued":1})
-        self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"PENDING")
+        self.assertEqual(row["state"],"COMPLETED");self.assertEqual(self.repo.query_one("SELECT planning_correction_count FROM conversation_requests WHERE id=?",(request,))["planning_correction_count"],1)
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM plan_revisions")["n"],1);self.assertEqual(len(self.workers.calls),2)
+        self.assertIn("CORRECCIÓN_CONTROLADA",self.workers.calls[1]["instructions"]);self.assertIn("expected_output_schema",self.workers.calls[1])
+
+    def test_second_invalid_conversation_plan_exhausts_budget_without_publication(self):
+        request=self.ingest();invalid={"version":2,"objective":"Invalid"};self.workers.push({"version":1,"intent":"PLAN","plan":invalid});self.workers.push(invalid)
+        with self.assertRaises(Exception):self.service.interpret_message(request)
+        row=self.repo.query_one("SELECT state,error_category,planning_correction_count FROM conversation_requests WHERE id=?",(request,))
+        self.assertEqual((row["state"],row["error_category"],row["planning_correction_count"]),("FAILED","PLAN_CORRECTION_EXHAUSTED",1))
+        self.assertEqual(len(self.workers.calls),2);self.assertEqual(self.repo.query_one("SELECT count(*) n FROM plan_revisions")["n"],0)
 
     def test_scheduler_dispatches_conversation_and_publication_jobs(self):
         request=self.ingest();self.workers.push({"version":1,"intent":"CLARIFY","response":"Which backend?"});scheduler=PersistentScheduler(self.repo,self.service)

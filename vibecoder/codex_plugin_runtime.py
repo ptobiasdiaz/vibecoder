@@ -141,7 +141,8 @@ def _result(request: dict[str, Any]) -> dict[str, Any]:
             with CodexAppServer(executable, codex_home, _workspace(), timeout=float(arguments.get("timeout", 600)),
                                 approval_policy=policy, approval_handler=bridge,
                                 event_observer=history) as server:
-                turn = server.execute(str(arguments["instructions"]), arguments.get("session_reference"))
+                turn = server.execute(str(arguments["instructions"]), arguments.get("session_reference"),
+                    output_schema=arguments.get("expected_output_schema"))
                 if turn.text: history({"type":"RESPONSE","payload":{"text":turn.text},
                     "provider_event_type":"item/agentMessage/consolidated"})
                 if turn.error: history({"type":"ERROR","payload":turn.error,

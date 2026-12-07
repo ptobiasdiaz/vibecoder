@@ -10,6 +10,11 @@ Las definiciones son revisiones inmutables y los estados operativos son `ACTIVE`
 
 Un plan exclusivamente administrativo no crea tareas, workspaces, ramas ni PR ficticios. El conocimiento propuesto por un agente solo se vuelve oficial al integrarse humanamente en Git; no se confunde con identidad SQLite ni con historial conversacional.
 
+El identificador técnico cumple `[a-z](?:[a-z0-9-]{0,62}[a-z0-9])?`
+con coincidencia completa y 1–64 caracteres. No es el nombre visible, que sí
+puede contener Unicode. Una propuesta inválida recibe como máximo una
+corrección completa de main; el daemon nunca normaliza identificadores.
+
 ## Historial y sesiones híbridas
 
 El historial neutral persiste prompts observables, respuestas, herramientas, resultados, errores, métricas, lease, fencing y procedencia, con redacción previa. Los handles nativos son optimizaciones locales de un worker:

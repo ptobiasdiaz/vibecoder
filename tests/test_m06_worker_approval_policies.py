@@ -50,7 +50,7 @@ class WorkerApprovalPolicyTests(unittest.TestCase):
                 ("w", "existing", "fake", "1.0.0", "READY", "{}", "/tmp/w", 1, 0, NOW, None, NOW, NOW))
             db.execute("DROP TABLE worker_approval_policies"); db.close()
             reopened = SQLiteRepository(path)
-            self.assertEqual(reopened.schema_version, 11)
+            self.assertEqual(reopened.schema_version, 12)
             self.assertEqual(reopened.query_one("SELECT policy FROM worker_approval_policies WHERE worker_id='w'")["policy"], "manual")
             reopened.close()
 
@@ -76,13 +76,14 @@ class WorkerApprovalPolicyTests(unittest.TestCase):
         autonomous.resume_thread("thread")
         # Avoid the event loop: inspect the turn/start request then abort.
         with self.assertRaises(TimeoutError):
-            autonomous.execute("hello", "thread")
+            autonomous.execute("hello", "thread",output_schema={"type":"object","required":["version"]})
         calls = {method: params for method, params in autonomous.calls}
         self.assertEqual(calls["thread/start"]["approvalPolicy"], "never")
         self.assertEqual(calls["thread/start"]["sandbox"], "workspace-write")
         self.assertEqual(calls["thread/resume"]["approvalPolicy"], "never")
         self.assertEqual(calls["turn/start"]["sandboxPolicy"],
                          {"type": "workspaceWrite", "networkAccess": False})
+        self.assertEqual(calls["turn/start"]["outputSchema"],{"type":"object","required":["version"]})
         manual = CapturingServer("manual")
         manual.start_thread()
         self.assertEqual(manual.calls[-1][1]["approvalPolicy"], "on-request")

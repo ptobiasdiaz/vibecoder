@@ -476,7 +476,8 @@ class WorkerService:
                       workspace_id: str | None = None, mode: str = "success",
                       history_context: Mapping[str, Any] | None = None,
                       execution_policy: str = "worker-default",
-                      capacity_reservation_id: str | None = None) -> dict[str, Any]:
+                      capacity_reservation_id: str | None = None,
+                      expected_output_schema: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Common productive path: lease, neutral selection, continuity, fenced execution."""
         existing = self.repository.query_one(
             "SELECT * FROM provider_executions WHERE idempotency_key=?", (idempotency_key,))
@@ -605,7 +606,7 @@ class WorkerService:
                 "reconstruction_manifest_id": decision.get("manifest_id")})
             execution = self.execute(str(session["id"]), idempotency_key, instructions,
                 mode=mode, history_context=context, lease_authorization=(str(lease["id"]), token, generation),
-                approval_policy=effective_policy)
+                approval_policy=effective_policy,expected_output_schema=expected_output_schema)
             outcome = str(execution.get("outcome") or "UNKNOWN")
             if outcome != "UNKNOWN":
                 updated_cursor = int(self.repository.query_one(
@@ -684,7 +685,8 @@ class WorkerService:
                 *, mode: str = "success", approval_timeout: int = 300,
                 history_context: Mapping[str, Any] | None = None,
                 lease_authorization: tuple[str, str, int] | None = None,
-                approval_policy: str | None = None) -> dict[str, Any]:
+                approval_policy: str | None = None,
+                expected_output_schema: Mapping[str, Any] | None = None) -> dict[str, Any]:
         existing = self.repository.query_one("SELECT * FROM provider_executions WHERE idempotency_key=?", (idempotency_key,))
         if existing: return existing
         session = self.repository.query_one("SELECT * FROM provider_sessions WHERE id=?", (session_id,))
@@ -746,6 +748,7 @@ class WorkerService:
                 "session_id": session_id, "session_reference": session["provider_reference"],
                 "instructions": instructions, "mode": mode, "approval_timeout": approval_timeout,
                 "approval_policy": effective_policy,
+                "expected_output_schema":dict(expected_output_schema) if expected_output_schema else None,
                 "history_turn_id": turn["id"],
                 "timeout": execution_timeout,
                 "runtime_config": item["configuration"]}))

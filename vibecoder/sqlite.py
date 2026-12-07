@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import Any
 from .errors import ConflictError, NotFoundError, ValidationError
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 PRODUCT_LINE = "vibecoder-0.0.2"
 SCHEMA_FILE = Path(__file__).with_name("migrations") / "0009_schema.sql"
 MIGRATION_9_10_FILE = Path(__file__).with_name("migrations") / "0010_unknown_recovery.sql"
 MIGRATION_10_11_FILE = Path(__file__).with_name("migrations") / "0011_scheduler_capacity.sql"
+MIGRATION_11_12_FILE = Path(__file__).with_name("migrations") / "0012_plan_validation.sql"
 
 class DatabaseKind(StrEnum):
     NEW = "NEW"
@@ -43,7 +44,7 @@ def classify_database(path: str | Path) -> DatabaseKind:
                 row = connection.execute("SELECT schema_version,product_line FROM schema_metadata WHERE singleton=1").fetchone()
                 if row == (SCHEMA_VERSION, PRODUCT_LINE):
                     return DatabaseKind.CURRENT
-                if row in {(9, PRODUCT_LINE),(10, PRODUCT_LINE)}:
+                if row in {(9, PRODUCT_LINE),(10, PRODUCT_LINE),(11, PRODUCT_LINE)}:
                     return DatabaseKind.MIGRATABLE
                 return DatabaseKind.UNKNOWN
             markers = {"codex_accounts", "administrative_identities", "maintenance_records", "schema_migrations"}
@@ -88,8 +89,11 @@ class SQLiteRepository:
         if kind is DatabaseKind.MIGRATABLE:
             try:
                 version=int(self.connection.execute("SELECT schema_version FROM schema_metadata WHERE singleton=1").fetchone()[0])
-                if version==9:self.connection.executescript(MIGRATION_9_10_FILE.read_text(encoding="utf-8"))
-                self.connection.executescript(MIGRATION_10_11_FILE.read_text(encoding="utf-8"))
+                if version==9:
+                    self.connection.executescript(MIGRATION_9_10_FILE.read_text(encoding="utf-8"));version=10
+                if version==10:
+                    self.connection.executescript(MIGRATION_10_11_FILE.read_text(encoding="utf-8"));version=11
+                self.connection.executescript(MIGRATION_11_12_FILE.read_text(encoding="utf-8"))
             except Exception:
                 if self.connection.in_transaction:
                     self.connection.execute("ROLLBACK")

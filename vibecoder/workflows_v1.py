@@ -27,7 +27,9 @@ from .errors import (ConflictError, NotFoundError, OperationError,
                      RetryDeferred, ValidationError, WorkerUnavailableError)
 from .github_identity import GitHubVerificationError, GitHubFailureCategory, utc_now
 from .github_labels import BY_NAME, LABELS, STATE_LABELS, aggregate_plan_state
-from .multi_agent_plans import MultiAgentPlanService, canonical_json
+from .multi_agent_plans import (MAX_CORRECTIONS, MultiAgentPlanService,
+    PlanValidationError, canonical_json, plan_output_schema,
+    planning_policy_text)
 from .sqlite import SQLiteRepository
 from .task_naming import (canonical_branch, canonical_pr_title, has_task_marker,
                           pull_request_body, task_reference)
@@ -397,42 +399,63 @@ class WorkflowService:
         issue = self._issue(issue_id); project = self._project(str(issue["project_id"])); agent = self._ensure_agent(project["id"], "main", "orquestador principal")
         messages = self.repository.query_all("SELECT body FROM authorized_messages WHERE issue_id=? ORDER BY created_at,id", (issue_id,))
         planning = MultiAgentPlanService(self.repository); catalog, catalog_digest = planning.catalog(str(project["id"]))
-        prompt = ("Eres el agente main y el único planificador oficial. Los agentes son permanentes: reutiliza los adecuados y justifica toda evolución. "
-                  "No puedes aprobar el plan ni cambiar permisos. Devuelve únicamente JSON estricto del contrato v2 con las claves "
-                  "version, objective, description, architecture_decisions, agent_operations y tasks. "
-                  "agent_operations admite create/update/archive/reactivate; cada tarea requiere id,title,description,agent,dependencies,acceptance. "
-                  "Las operaciones solo se aplicarán tras aprobación humana. Catálogo oficial (incluye archivados):\n" +
-                  canonical_json(catalog) + "\nEntradas autorizadas:\n" + "\n".join(str(x["body"]) for x in messages))
-        attempt = self._begin_attempt("PLAN", issue_id, "scheduler")
-        execution = self.workers.execute_agent(agent_id=agent, project_id=str(project["id"]), purpose="PLAN",
-            idempotency_key=f"plan:{issue_id}:attempt:{attempt['attempt_number']}", instructions=prompt,
-            history_context={"conversation_key":f"issue:{issue_id}:planning","operation_type":"PLAN",
-                "issue_number":int(issue["issue_number"]),"attempt_id":str(attempt["id"])})
-        self.repository.execute("UPDATE workflow_attempts SET provider_execution_id=?,updated_at=? WHERE id=?",
-                                (execution["id"],utc_now(),attempt["id"]))
-        outcome = str(execution.get("outcome") or "UNKNOWN")
-        category = str(execution.get("error_category") or "") or None
-        if outcome == "UNKNOWN":
-            self._finish_attempt(attempt,"UNKNOWN","AMBIGUOUS",category)
-            self._barrier(f"ejecución de plan incierta {execution['id']}")
-            raise ConflictError("la generación del plan quedó UNKNOWN")
-        if outcome == "WAITING_QUOTA":
-            next_retry = self._quota_retry_at(int(attempt["attempt_number"]))
-            self._finish_attempt(attempt,"WAITING_RETRY","TRANSIENT",category,next_retry)
-            raise RetryDeferred("cuota del proveedor agotada",next_retry_at=next_retry,
-                                details={"operation":"PLAN","issue_id":issue_id})
-        if outcome != "SUCCEEDED":
-            failure = "PERMANENT" if outcome in {"WAITING_AUTH","UNSUPPORTED"} else "FUNCTIONAL"
-            self._finish_attempt(attempt,"FAILED",failure,category)
-            raise OperationError("el worker no pudo generar el plan")
-        self._finish_attempt(attempt,"SUCCEEDED",None,None)
-        raw = json.loads(str(execution.get("result_json") or "{}")); value = raw.get("text", raw)
-        if isinstance(value, str):
-            text=value.strip()
-            if text.startswith("```json") and text.endswith("```"):text=text[7:-3].strip()
-            elif text.startswith("```") and text.endswith("```"):text=text[3:-3].strip()
-            value = json.loads(text)
-        validated = planning.validate(str(project["id"]), value)
+        request_json=canonical_json([str(x["body"]) for x in messages]);request_digest=hashlib.sha256(request_json.encode()).hexdigest()
+        operation=self.repository.query_one("""SELECT * FROM planning_validation_operations
+            WHERE issue_id=? AND state IN ('GENERATING','CORRECTION_PENDING') ORDER BY created_at DESC LIMIT 1""",(issue_id,))
+        if operation and (operation["request_digest"]!=request_digest or operation["catalog_digest"]!=catalog_digest):
+            self.repository.execute("UPDATE planning_validation_operations SET state='CANCELLED',failure_category='PLANNING_CONTEXT_CHANGED',updated_at=? WHERE id=?",(utc_now(),operation["id"]));operation=None
+        if not operation:
+            if self.repository.query_one("SELECT 1 FROM planning_validation_operations WHERE issue_id=? AND state='UNKNOWN'",(issue_id,)):
+                raise ConflictError("existe una generación de plan UNKNOWN pendiente de reconciliación")
+            now=utc_now();operation={"id":str(uuid.uuid4()),"catalog_digest":catalog_digest,"request_digest":request_digest,
+                "state":"GENERATING","correction_count":0,"diagnostics_json":"[]","invalid_proposal_json":None}
+            self.repository.execute("""INSERT INTO planning_validation_operations
+                (id,issue_id,project_id,request_digest,catalog_digest,catalog_json,state,correction_count,max_corrections,
+                 diagnostics_json,invalid_proposal_json,plan_revision_id,failure_category,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,'GENERATING',0,1,'[]',NULL,NULL,NULL,?,?)""",
+                (operation["id"],issue_id,project["id"],request_digest,catalog_digest,canonical_json(catalog),now,now))
+        while True:
+            operation=self.repository.query_one("SELECT * FROM planning_validation_operations WHERE id=?",(operation["id"],)) or operation
+            correction=operation["state"]=="CORRECTION_PENDING";ordinal=2 if correction else 1
+            attempt=self._begin_attempt("PLAN",issue_id,"scheduler")
+            execution=self.workers.execute_agent(agent_id=agent,project_id=str(project["id"]),purpose="PLAN",
+                idempotency_key=f"plan:{issue_id}:attempt:{attempt['attempt_number']}",
+                instructions=self._planning_prompt(catalog,messages,operation if correction else None),
+                history_context={"conversation_key":f"issue:{issue_id}:planning","operation_type":"PLAN",
+                    "issue_number":int(issue["issue_number"]),"attempt_id":str(attempt["id"]),
+                    "planning_validation_operation_id":str(operation["id"]),"proposal_ordinal":ordinal},
+                expected_output_schema=plan_output_schema())
+            self.repository.execute("UPDATE workflow_attempts SET provider_execution_id=?,updated_at=? WHERE id=?",(execution["id"],utc_now(),attempt["id"]))
+            outcome=str(execution.get("outcome") or "UNKNOWN");category=str(execution.get("error_category") or "") or None
+            if outcome=="UNKNOWN":
+                self._finish_attempt(attempt,"UNKNOWN","AMBIGUOUS",category);self._record_plan_proposal(operation,ordinal,attempt,execution,"UNKNOWN",None,[])
+                self.repository.execute("UPDATE planning_validation_operations SET state='UNKNOWN',failure_category=?,updated_at=? WHERE id=?",(category or "AMBIGUOUS_PROVIDER_RESULT",utc_now(),operation["id"]))
+                self._barrier(f"ejecución de plan incierta {execution['id']}");raise ConflictError("la generación del plan quedó UNKNOWN")
+            if outcome=="WAITING_QUOTA":
+                next_retry=self._quota_retry_at(int(attempt["attempt_number"]));self._finish_attempt(attempt,"WAITING_RETRY","TRANSIENT",category,next_retry)
+                raise RetryDeferred("cuota del proveedor agotada",next_retry_at=next_retry,details={"operation":"PLAN","issue_id":issue_id})
+            if outcome!="SUCCEEDED":
+                failure="PERMANENT" if outcome in {"WAITING_AUTH","UNSUPPORTED"} else "FUNCTIONAL";self._finish_attempt(attempt,"FAILED",failure,category)
+                self.repository.execute("UPDATE planning_validation_operations SET state='FAILED',failure_category=?,updated_at=? WHERE id=?",(category or "PROVIDER_FAILURE",utc_now(),operation["id"]));raise OperationError("el worker no pudo generar el plan")
+            value=None
+            try:
+                value=self._plan_value(execution);validated=planning.validate(str(project["id"]),value)
+            except (ValidationError,ValueError,TypeError,json.JSONDecodeError) as exc:
+                diagnostics=(list(exc.diagnostics) if isinstance(exc,PlanValidationError) else [{"code":"INVALID_PLAN_CONTRACT","path":"$","category":"PLAN_PROPOSAL","constraint":"plan_contract","value":"<invalid proposal>","message":str(exc)[:500]}])
+                proposal=value if isinstance(value,dict) else None;self._finish_attempt(attempt,"FAILED","FUNCTIONAL","PLAN_VALIDATION_FAILED")
+                self._record_plan_proposal(operation,ordinal,attempt,execution,"INVALID",proposal,diagnostics)
+                if not correction and int(operation["correction_count"])<MAX_CORRECTIONS:
+                    self.repository.execute("UPDATE planning_validation_operations SET state='CORRECTION_PENDING',correction_count=correction_count+1,diagnostics_json=?,invalid_proposal_json=?,updated_at=? WHERE id=?",
+                        (canonical_json(diagnostics),self._bounded_plan_json(proposal),utc_now(),operation["id"]));continue
+                self.repository.execute("UPDATE planning_validation_operations SET state='FAILED',diagnostics_json=?,invalid_proposal_json=?,failure_category='PLAN_VALIDATION_FAILED',updated_at=? WHERE id=?",
+                    (canonical_json(diagnostics),self._bounded_plan_json(proposal),utc_now(),operation["id"]));raise OperationError("la propuesta corregida continúa siendo inválida") from exc
+            latest_catalog,latest_digest=planning.catalog(str(project["id"]));latest_messages=self.repository.query_all("SELECT body FROM authorized_messages WHERE issue_id=? ORDER BY created_at,id",(issue_id,))
+            latest_request=hashlib.sha256(canonical_json([str(x["body"]) for x in latest_messages]).encode()).hexdigest()
+            if latest_digest!=catalog_digest or latest_request!=request_digest:
+                diagnostics=[{"code":"PLANNING_CONTEXT_CHANGED","path":"$","category":"STATE_CONFLICT","constraint":"current_context","value":None,"message":"El catálogo o la solicitud cambió durante la generación."}]
+                self._finish_attempt(attempt,"FAILED","FUNCTIONAL","PLANNING_CONTEXT_CHANGED");self._record_plan_proposal(operation,ordinal,attempt,execution,"INVALID",value,diagnostics)
+                self.repository.execute("UPDATE planning_validation_operations SET state='CANCELLED',failure_category='PLANNING_CONTEXT_CHANGED',updated_at=? WHERE id=?",(utc_now(),operation["id"]));raise ConflictError("el contexto de planificación cambió; se requiere una nueva operación")
+            self._finish_attempt(attempt,"SUCCEEDED",None,None);self._record_plan_proposal(operation,ordinal,attempt,execution,"VALID",value,[]);break
         encoded = canonical_json(validated.canonical); digest = hashlib.sha256(encoded.encode()).hexdigest()
         existing = self.repository.query_one("SELECT * FROM plan_revisions WHERE issue_id=? AND canonical_hash=?", (issue_id,digest))
         if existing:
@@ -443,6 +466,7 @@ class WorkflowService:
                 # reconciles the durable marker before any new POST.
                 self._schedule(project["id"],"PUBLISH_PLAN","plan",str(existing["id"]),
                                f"publish-plan:{existing['id']}:retry:{uuid.uuid4()}",45)
+            self.repository.execute("UPDATE planning_validation_operations SET state='VALIDATED',plan_revision_id=?,updated_at=? WHERE id=?",(existing["id"],utc_now(),operation["id"]))
             return existing
         revision = int(self.repository.query_one("SELECT coalesce(max(revision),0)+1 AS n FROM plan_revisions WHERE issue_id=?", (issue_id,))["n"])
         plan_id, now = str(uuid.uuid4()), utc_now()
@@ -452,12 +476,40 @@ class WorkflowService:
             if not cycle:
                 sequence=int(self.repository.query_one("SELECT coalesce(max(sequence),0)+1 n FROM plan_cycles WHERE issue_id=?",(issue_id,))["n"]);cycle_id=str(uuid.uuid4());self.repository.execute("INSERT INTO plan_cycles VALUES(?,?,?,'PROPOSED',NULL,?,?)",(cycle_id,issue_id,sequence,now,now));cycle={"id":cycle_id}
             cycle_revision=int(self.repository.query_one("SELECT coalesce(max(cycle_revision),0)+1 n FROM plan_revision_cycles WHERE plan_id=?",(cycle["id"],))["n"]);self.repository.execute("INSERT INTO plan_revision_cycles VALUES(?,?,?,'ELIGIBLE')",(plan_id,cycle["id"],cycle_revision))
-            for ordinal, operation in enumerate(validated.operations):
+            for ordinal, agent_operation in enumerate(validated.operations):
                 self.repository.execute("INSERT INTO plan_agent_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (str(uuid.uuid4()),plan_id,ordinal,operation.operation,operation.identifier,operation.expected_revision,
-                     canonical_json(operation.payload),operation.justification,"PROPOSED",None,None))
+                    (str(uuid.uuid4()),plan_id,ordinal,agent_operation.operation,agent_operation.identifier,agent_operation.expected_revision,
+                     canonical_json(agent_operation.payload),agent_operation.justification,"PROPOSED",None,None))
+            self.repository.execute("UPDATE planning_validation_operations SET state='VALIDATED',plan_revision_id=?,diagnostics_json='[]',invalid_proposal_json=NULL,updated_at=? WHERE id=?",(plan_id,now,operation["id"]))
         self._schedule(project["id"],"PUBLISH_PLAN","plan",plan_id,f"publish-plan:{plan_id}",45)
         return self.repository.query_one("SELECT * FROM plan_revisions WHERE id=?", (plan_id,)) or {}
+
+    def _planning_prompt(self,catalog,messages,correction=None) -> str:
+        base=("Eres el agente main y el único planificador oficial. No puedes aprobar el plan ni cambiar permisos. Devuelve únicamente JSON estricto del contrato v2 con las claves version, objective, description, architecture_decisions, agent_operations y tasks. agent_operations admite create/update/archive/reactivate; cada tarea requiere id,title,description,agent,dependencies,acceptance. Las operaciones sólo se aplican tras aprobación humana. "+planning_policy_text()+"\nCatálogo oficial (incluye archivados):\n"+canonical_json(catalog)+"\nEntradas autorizadas:\n"+"\n".join(str(x["body"]) for x in messages))
+        if not correction:return base
+        return base+"\nCORRECCIÓN_CONTROLADA: devuelve la propuesta COMPLETA, conserva el objetivo humano y corrige coherentemente todas las referencias relacionadas. No normalices silenciosamente ni devuelvas un parche parcial. Diagnósticos: "+str(correction["diagnostics_json"])+"\nPropuesta inválida anterior: "+str(correction.get("invalid_proposal_json") or "<no parseable>")
+
+    @staticmethod
+    def _plan_value(execution):
+        raw=json.loads(str(execution.get("result_json") or "{}"));value=raw.get("text",raw)
+        if isinstance(value,str):
+            text=value.strip()
+            if text.startswith("```json") and text.endswith("```"):text=text[7:-3].strip()
+            elif text.startswith("```") and text.endswith("```"):text=text[3:-3].strip()
+            value=json.loads(text)
+        return value
+
+    @staticmethod
+    def _bounded_plan_json(value,maximum=65_536):
+        if value is None:return None
+        encoded=canonical_json(value)
+        return encoded if len(encoded)<=maximum else encoded[:maximum]+"…<truncated>"
+
+    def _record_plan_proposal(self,operation,ordinal,attempt,execution,status,proposal,diagnostics):
+        self.repository.execute("""INSERT OR IGNORE INTO planning_validation_proposals
+            (id,operation_id,ordinal,workflow_attempt_id,provider_execution_id,status,proposal_json,diagnostics_json,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?)""",(str(uuid.uuid4()),operation["id"],ordinal,attempt["id"],execution.get("id"),status,
+                self._bounded_plan_json(proposal),canonical_json(diagnostics),utc_now()))
 
     def publish_plan(self, plan_id: str) -> dict[str, Any]:
         plan = self.repository.query_one("SELECT p.*,i.issue_number,i.project_id,r.canonical_name FROM plan_revisions p JOIN issue_workflows i ON i.id=p.issue_id JOIN projects pr ON pr.id=i.project_id JOIN github_repositories r ON r.id=pr.repository_id WHERE p.id=?", (plan_id,))
@@ -743,7 +795,7 @@ class WorkflowService:
         if not self.repository.query_one("SELECT 1 FROM project_authorized_users WHERE project_id=? AND github_user_id=?",
                 (request["project_id"],request["author_github_id"])):
             self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='AUTHORIZATION_REVOKED',updated_at=? WHERE id=?",(utc_now(),request_id));return self._conversation_request(request_id)
-        main=AgentService(self.repository).get_main(str(request["project_id"]));catalog,_=MultiAgentPlanService(self.repository).catalog(str(request["project_id"]))
+        main=AgentService(self.repository).get_main(str(request["project_id"]));catalog,catalog_digest=MultiAgentPlanService(self.repository).catalog(str(request["project_id"]))
         operational=self._conversation_operational_context(str(request["issue_id"]))
         prompt=("Interpreta este mensaje autorizado como main. Es una conversación técnicamente de solo lectura: no modifiques archivos, "
                 "no apruebes ni canceles trabajo. Devuelve solo JSON versión 1. Intenciones: "
@@ -757,7 +809,9 @@ class WorkflowService:
                 "requiere exactamente operation, identifier, expected_revision y justification. expected_revision debe ser el entero revision "
                 "del agente en CATALOG; no lo omitas ni uses la revisión propuesta resultante. No uses title, summary, proposed_agents, "
                 "depends_on ni notes como claves del plan. Los agentes nuevos se declaran con operaciones create y las tareas pueden "
-                "asignarse a ese estado proyectado. "
+                "asignarse a ese estado proyectado. "+planning_policy_text()+" "
+                "Una solicitud de verificación puramente de solo lectura debe resolverse como ANSWER/DELEGATE si cabe en la conversación; "
+                "si necesita ejecución no representable sin resultado Git, usa CLARIFY para explicar la limitación, no inventes cambios. "
                 "Conserva el destinatario conversacional: si el mensaje es un seguimiento contextual de la última respuesta visible y "
                 "esa respuesta pertenece a un especialista activo, usa DELEGATE hacia ese mismo especialista, aunque el usuario no "
                 "repita su nombre. Main sigue siendo el intérprete inicial, pero no debe contestar en nombre del especialista. Solo usa "
@@ -767,6 +821,8 @@ class WorkflowService:
                 "añadir la etiqueta vibecoder:cancel. Quitar vibecoder:active solo desactiva la conversación y no cancela trabajo. "
                 "Responde en el idioma del usuario.\nCATALOG\n"+canonical_json(catalog)+"\nOPERATIONAL_STATE\n"+
                 canonical_json(operational)+"\nAUTHORIZED_MESSAGE\n"+str(request["body"]))
+        if int(request["planning_correction_count"] or 0):
+            return self._resume_conversation_plan_correction(request,main,catalog)
         now=utc_now();self.repository.execute("UPDATE conversation_requests SET state='RUNNING',attempt_count=attempt_count+1,updated_at=? WHERE id=?",(now,request_id))
         attempt_number=int(request["attempt_count"])+1
         execution=self.workers.execute_agent(agent_id=main.id,project_id=str(request["project_id"]),purpose="CONVERSATION",
@@ -785,7 +841,63 @@ class WorkflowService:
         try:value=self._provider_json(execution);decision=ConversationContract(self.repository).validate(str(request["project_id"]),value)
         except (ValueError,TypeError,json.JSONDecodeError,ValidationError,ConflictError) as exc:
             self.repository.execute("UPDATE conversation_requests SET state='FAILED',error_category='INVALID_STRUCTURED_RESULT',updated_at=? WHERE id=?",(utc_now(),request_id));raise ValidationError("resultado conversacional inválido") from exc
-        interpretation_id=str(uuid.uuid4());created=utc_now()
+        if decision.intent in {"PLAN","REVISE_PLAN"}:
+            try:MultiAgentPlanService(self.repository).validate(str(request["project_id"]),decision.payload["plan"])
+            except ValidationError as exc:
+                diagnostics=(list(exc.diagnostics) if isinstance(exc,PlanValidationError) else [{"code":"INVALID_PLAN_CONTRACT","path":"plan","category":"PLAN_PROPOSAL","constraint":"plan_contract","value":"<invalid proposal>","message":str(exc)[:500]}])
+                context={"intent":decision.intent,"target_revision":decision.payload.get("target_revision"),
+                    "reason":decision.payload.get("reason"),"message_revision_id":request["message_revision_id"],
+                    "catalog_digest":catalog_digest}
+                self.repository.execute("""UPDATE conversation_requests SET state='RUNNING',planning_correction_count=1,
+                    planning_diagnostics_json=?,invalid_plan_json=?,planning_context_json=?,error_category='PLAN_CORRECTION_PENDING',updated_at=? WHERE id=?""",
+                    (canonical_json(diagnostics),self._bounded_plan_json(decision.payload["plan"]),canonical_json(context),utc_now(),request_id))
+                request=self._conversation_request(request_id)
+                return self._resume_conversation_plan_correction(request,main,catalog)
+            current=self._conversation_request(request_id);_,current_digest=MultiAgentPlanService(self.repository).catalog(str(request["project_id"]))
+            if current["message_revision_id"]!=request["message_revision_id"] or current_digest!=catalog_digest:
+                self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='PLANNING_CONTEXT_CHANGED',updated_at=? WHERE id=?",(utc_now(),request_id))
+                return self._conversation_request(request_id)
+        return self._complete_conversation_interpretation(request,main,decision,execution)
+
+    def _resume_conversation_plan_correction(self,request,main,catalog):
+        context=json.loads(str(request["planning_context_json"] or "{}"))
+        if not context or context.get("message_revision_id")!=request["message_revision_id"] or not self._active_period(str(request["issue_id"])):
+            self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='PLANNING_CONTEXT_CHANGED',updated_at=? WHERE id=?",(utc_now(),request["id"]))
+            return self._conversation_request(str(request["id"]))
+        prompt=("CORRECCIÓN_CONTROLADA de una propuesta de plan. Devuelve exclusivamente la propuesta COMPLETA del contrato v2; "
+            "conserva el objetivo humano, corrige todas las referencias relacionadas y no devuelvas un parche. "+planning_policy_text()+
+            "\nCATALOG\n"+canonical_json(catalog)+"\nDIAGNOSTICS\n"+str(request["planning_diagnostics_json"])+
+            "\nINVALID_PLAN\n"+str(request["invalid_plan_json"]))
+        attempt_number=int(request["attempt_count"])+1;now=utc_now()
+        self.repository.execute("UPDATE conversation_requests SET state='RUNNING',attempt_count=attempt_count+1,updated_at=? WHERE id=?",(now,request["id"]))
+        execution=self.workers.execute_agent(agent_id=main.id,project_id=str(request["project_id"]),purpose="PLAN",
+            idempotency_key=f"conversation:{request['id']}:interpret:attempt:{attempt_number}",instructions=prompt,
+            history_context={"conversation_key":f"issue:{request['issue_id']}:planning","operation_type":"PLAN_CORRECTION",
+                "issue_number":int(request["issue_number"]),"conversation_request_id":str(request["id"]),"correction_number":1},
+            expected_output_schema=plan_output_schema())
+        outcome=str(execution.get("outcome") or "UNKNOWN")
+        if outcome=="UNKNOWN":
+            self.repository.execute("UPDATE conversation_requests SET state='UNKNOWN',error_category='AMBIGUOUS_PLAN_CORRECTION',updated_at=? WHERE id=?",(utc_now(),request["id"]));self._barrier(f"corrección de plan incierta {execution['id']}");return self._conversation_request(str(request["id"]))
+        if outcome=="WAITING_QUOTA":
+            retry=self._quota_retry_at(attempt_number);self.repository.execute("UPDATE conversation_requests SET state='WAITING_RETRY',next_retry_at=?,error_category='QUOTA',updated_at=? WHERE id=?",(retry,utc_now(),request["id"]));raise RetryDeferred("cuota del proveedor agotada",next_retry_at=retry,details={"request_id":request["id"]})
+        if outcome!="SUCCEEDED":
+            self.repository.execute("UPDATE conversation_requests SET state='FAILED',error_category=?,updated_at=? WHERE id=?",(str(execution.get("error_category") or "PLAN_CORRECTION_FAILED"),utc_now(),request["id"]));raise OperationError("corrección de plan fallida")
+        try:
+            value=self._plan_value(execution);MultiAgentPlanService(self.repository).validate(str(request["project_id"]),value)
+        except (ValidationError,ValueError,TypeError,json.JSONDecodeError) as exc:
+            diagnostics=(list(exc.diagnostics) if isinstance(exc,PlanValidationError) else [{"code":"INVALID_PLAN_CONTRACT","path":"plan","category":"PLAN_PROPOSAL","constraint":"plan_contract","value":"<invalid proposal>","message":str(exc)[:500]}])
+            self.repository.execute("UPDATE conversation_requests SET state='FAILED',planning_diagnostics_json=?,invalid_plan_json=?,error_category='PLAN_CORRECTION_EXHAUSTED',updated_at=? WHERE id=?",(canonical_json(diagnostics),self._bounded_plan_json(value) if isinstance(value,dict) else None,utc_now(),request["id"]));raise OperationError("la propuesta corregida continúa siendo inválida") from exc
+        current=self._conversation_request(str(request["id"]));_,current_digest=MultiAgentPlanService(self.repository).catalog(str(request["project_id"]))
+        if (current["message_revision_id"]!=context["message_revision_id"] or
+                current_digest!=context["catalog_digest"] or not self._active_period(str(request["issue_id"]))):
+            self.repository.execute("UPDATE conversation_requests SET state='REJECTED',error_category='PLANNING_CONTEXT_CHANGED',updated_at=? WHERE id=?",(utc_now(),request["id"]));return self._conversation_request(str(request["id"]))
+        payload={"version":1,"intent":context["intent"],"plan":value}
+        if context["intent"]=="REVISE_PLAN":payload.update(target_revision=context["target_revision"],reason=context["reason"])
+        decision=ConversationContract(self.repository).validate(str(request["project_id"]),payload)
+        return self._complete_conversation_interpretation(current,main,decision,execution)
+
+    def _complete_conversation_interpretation(self,request,main,decision,execution):
+        request_id=str(request["id"]);interpretation_id=str(uuid.uuid4());created=utc_now()
         try:
             with self.repository.transaction():
                 self.repository.execute("INSERT INTO conversation_interpretations VALUES(?,?,?,?,?,?,?)",(interpretation_id,request_id,main.id,decision.intent,canonical_json(decision.payload),execution["id"],created))
@@ -793,7 +905,10 @@ class WorkflowService:
                     self._store_response(request_id,main.id,decision.intent,str(decision.payload["response"]),str(execution["id"]),created)
                 elif decision.intent=="DELEGATE":
                     target=AgentService(self.repository).get_by_identifier(str(request["project_id"]),str(decision.payload["agent"]));delegated=str(uuid.uuid5(uuid.UUID(request_id),f"delegate:{target.id}"))
-                    self.repository.execute("INSERT INTO conversation_requests VALUES(?,?,?,?,?,?,?,'DELEGATED','PENDING',0,NULL,NULL,?,?)",
+                    self.repository.execute("""INSERT INTO conversation_requests
+                        (id,project_id,issue_id,message_id,message_revision_id,target_agent_id,parent_request_id,kind,state,
+                         attempt_count,next_retry_at,error_category,created_at,updated_at)
+                        VALUES(?,?,?,?,?,?,?,'DELEGATED','PENDING',0,NULL,NULL,?,?)""",
                         (delegated,request["project_id"],request["issue_id"],request["message_id"],request["message_revision_id"],target.id,request_id,created,created))
                     self.repository.execute("INSERT INTO conversation_delegations VALUES(?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),interpretation_id,request_id,delegated,target.id,decision.payload["question"],decision.payload["reason"],created))
                     self.repository.execute("UPDATE conversation_requests SET state='DELEGATION_PENDING',updated_at=? WHERE id=?",(created,request_id))
@@ -1129,7 +1244,10 @@ class WorkflowService:
                 self.repository.execute("UPDATE conversation_requests SET message_revision_id=?,updated_at=? WHERE id=?",(revision["id"],utc_now(),existing["id"]))
             return None
         request_id=str(uuid.uuid4());now=utc_now()
-        try:self.repository.execute("INSERT INTO conversation_requests VALUES(?,?,?,?,?,NULL,NULL,'INTERPRET','PENDING',0,NULL,NULL,?,?)",(request_id,project,issue,message["id"],revision["id"],now,now))
+        try:self.repository.execute("""INSERT INTO conversation_requests
+            (id,project_id,issue_id,message_id,message_revision_id,target_agent_id,parent_request_id,kind,state,
+             attempt_count,next_retry_at,error_category,created_at,updated_at)
+            VALUES(?,?,?,?,?,NULL,NULL,'INTERPRET','PENDING',0,NULL,NULL,?,?)""",(request_id,project,issue,message["id"],revision["id"],now,now))
         except ConflictError:
             existing=self.repository.query_one("SELECT id FROM conversation_requests WHERE message_id=? AND kind='INTERPRET'",(message["id"],));return str(existing["id"]) if existing else None
         return request_id

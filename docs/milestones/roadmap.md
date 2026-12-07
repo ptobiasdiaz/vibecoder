@@ -80,7 +80,7 @@ no iniciada.
 | M08.0 | Auditoría DF02-01–07, hotfix, diseño, ADR y aceptación | Completado |
 | M08.1 | Inspección, reconciliación y resolución administrativa controlada de UNKNOWN | Completado offline |
 | M08.2 | Capacidad, clasificación, backoff y consolidación del scheduler | Completado offline |
-| M08.3 | Validación/corrección de planes y capacidades de tareas 0.0.2 | Pendiente |
+| M08.3 | Validación/corrección de planes y capacidades de tareas 0.0.2 | Completado offline |
 | M08.4 | Renderizado Markdown y Unicode | Pendiente |
 | M08.5 | Notificaciones deterministas, persistentes e idempotentes | Pendiente |
 | M08.6 | Robustez temporal y recuperación de discrepancias | Pendiente |

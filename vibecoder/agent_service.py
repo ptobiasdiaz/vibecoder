@@ -18,7 +18,14 @@ from .github_identity import utc_now
 from .sqlite import SQLiteRepository
 
 
-AGENT_IDENTIFIER = re.compile(r"[a-z](?:[a-z0-9-]{0,62}[a-z0-9])?\Z")
+AGENT_IDENTIFIER_PATTERN = r"[a-z](?:[a-z0-9-]{0,62}[a-z0-9])?"
+# JSON Schema regular expressions search by default.  The final negative
+# look-ahead is an ECMA-compatible absolute-end assertion; unlike `$`, it does
+# not accept a value with a trailing newline.
+AGENT_IDENTIFIER_JSON_PATTERN = "^" + AGENT_IDENTIFIER_PATTERN + "(?![\\s\\S])"
+AGENT_IDENTIFIER = re.compile(AGENT_IDENTIFIER_PATTERN + r"\Z")
+AGENT_IDENTIFIER_MIN_LENGTH = 1
+AGENT_IDENTIFIER_MAX_LENGTH = 64
 MAX_NAME = 200
 MAX_ROLE = 4000
 MAX_ITEMS = 128

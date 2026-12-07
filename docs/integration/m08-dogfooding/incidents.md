@@ -14,9 +14,10 @@
 - **Persistencia/evidencia:** SQLite solo restringe unicidad y `main`; la
   autoridad léxica está en Python. Reproducción offline posible para `_`,
   mayúsculas, espacios, vacío, >64, Unicode, traversal, colisión y referencias.
-- **Propuesta/prioridad/hito:** instrucciones y schema pattern, validación final,
-  máximo de correcciones y notificación determinista en M08.3; alta.
-- **Aceptación/estado:** AC08-01/02; causa confirmada, pendiente.
+- **Corrección:** M08.3 comparte la gramática entre dominio, schema e
+  instrucciones, emite diagnósticos estructurados y permite una sola corrección
+  durable del plan completo. Una propuesta inválida nunca crea revisión.
+- **Aceptación/estado:** AC08-01/02 PASS offline; proveedor real pendiente M08.7.
 
 ## DF02-02 — Ausencia de notificaciones de incidencias
 
@@ -102,8 +103,9 @@
   proponga verificación pura.
 - **Impacto:** plan/label `failed`, sin corrupción. Convertir globalmente
   `NO_CHANGES` en éxito rompería trazabilidad Git.
-- **Propuesta/prioridad/hito:** M08.3 instruye y valida capacidad estructural sin
-  clasificador por palabras; integrar verificaciones en aceptación de tareas
-  productoras. Planes existentes se cancelan o reemplazan mediante un nuevo
-  plan, sin reescritura; alta.
-- **Aceptación/estado:** AC08-23/24; pendiente. Tipos de tarea se reservan a 0.0.3.
+- **Corrección:** M08.3 comunica la semántica Git en todas las rutas de plan y
+  dirige verificaciones de solo lectura al flujo conversacional. No usa
+  palabras clave ni altera `NO_CHANGES`. Planes existentes se cancelan o
+  reemplazan mediante un nuevo plan, sin reescritura.
+- **Aceptación/estado:** AC08-23/24 PASS offline; comportamiento semántico con
+  proveedor real pendiente M08.7. Tipos de tarea se reservan a 0.0.3.

@@ -153,17 +153,20 @@ class CodexAppServer:
         if not isinstance(thread, dict) or thread.get("id") != thread_id:
             raise CodexProtocolError("thread/resume no confirmó la sesión")
 
-    def execute(self, instructions: str, thread_id: str | None = None) -> CodexTurnResult:
+    def execute(self, instructions: str, thread_id: str | None = None,
+                *, output_schema: dict[str, Any] | None = None) -> CodexTurnResult:
         if thread_id: self.resume_thread(thread_id)
         else: thread_id = self.start_thread()
         approval = "never" if self.approval_policy == "autonomous" else "on-request"
         sandbox_policy = ({"type": "workspaceWrite", "networkAccess": False}
                           if self.approval_policy == "autonomous" else
                           {"type": "readOnly", "networkAccess": False})
-        started = self.request("turn/start", {"threadId": thread_id,
+        parameters = {"threadId": thread_id,
             "approvalPolicy": approval, "approvalsReviewer": "user",
             "sandboxPolicy": sandbox_policy,
-            "input": [{"type": "text", "text": instructions}]})
+            "input": [{"type": "text", "text": instructions}]}
+        if output_schema is not None:parameters["outputSchema"] = output_schema
+        started = self.request("turn/start", parameters)
         turn = started.get("turn") if isinstance(started, dict) else None
         turn_id = turn.get("id") if isinstance(turn, dict) and isinstance(turn.get("id"), str) else None
         deadline, messages, message_order, observed, response_size = time.monotonic() + self.timeout, {}, [], [], 0

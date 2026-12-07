@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tempfile
 import unittest
 import uuid
 from pathlib import Path
 
-from vibecoder.agent_service import AgentService
+from vibecoder.agent_service import (AGENT_IDENTIFIER_JSON_PATTERN,
+    AgentService, validate_identifier)
 from vibecoder.domain import AgentStatus
 from vibecoder.errors import ConflictError, ValidationError
-from vibecoder.multi_agent_plans import MultiAgentPlanService, canonical_json
+from vibecoder.multi_agent_plans import (PlanValidationError,
+    MultiAgentPlanService, canonical_json, plan_output_schema,
+    planning_policy_text)
 from vibecoder.sqlite import SQLiteRepository
 from vibecoder.workflows_v1 import WorkflowService
 
@@ -70,6 +74,32 @@ class MultiAgentPlanningTests(unittest.TestCase):
         validated=self.plans.validate("project",self.plan(operations=[self.create()],tasks=[self.task("graphics")]))
         self.assertEqual(validated.tasks[0].agent,"graphics")
         with self.assertRaises(Exception): self.agents.get_by_identifier("project","graphics")
+
+    def test_agent_identifier_domain_schema_and_prompt_share_the_exact_grammar(self):
+        valid=("a","qa2","game-engine","a"+"b"*62+"9")
+        invalid=("","A","2graphics","-graphics","graphics-","game_engine","game engine",
+                 "gráficos","../graphics","a/b","a\n","a"*65)
+        pattern=plan_output_schema()["properties"]["tasks"]["items"]["properties"]["agent"]["pattern"]
+        self.assertEqual(pattern,AGENT_IDENTIFIER_JSON_PATTERN)
+        for value in valid:
+            self.assertEqual(validate_identifier(value),value);self.assertIsNotNone(re.search(pattern,value))
+        for value in invalid:
+            with self.assertRaises(ValidationError):validate_identifier(value)
+            self.assertIsNone(re.search(pattern,value),value)
+        policy=planning_policy_text();self.assertIn("game_engine",policy);self.assertIn("cambio Git legítimo",policy)
+
+    def test_invalid_identifier_and_inconsistent_reference_have_structured_diagnostics(self):
+        with self.assertRaises(PlanValidationError) as caught:
+            self.plans.validate("project",self.plan(operations=[self.create("game_engine")]))
+        self.assertEqual(caught.exception.diagnostics[0]["code"],"INVALID_AGENT_IDENTIFIER")
+        with self.assertRaises(PlanValidationError) as caught:
+            self.plans.validate("project",self.plan(operations=[self.create("game-engine")],tasks=[self.task("game_engine")]))
+        self.assertEqual(caught.exception.diagnostics[0]["path"],"tasks[0].agent")
+
+    def test_visible_agent_name_keeps_unicode(self):
+        operation=self.create("graphics");operation["name"]="Gráficos y animación 🎨"
+        validated=self.plans.validate("project",self.plan(operations=[operation]))
+        self.assertEqual(validated.operations[0].payload["name"],"Gráficos y animación 🎨")
 
     def test_empty_unknown_and_incompatible_plans_are_rejected(self):
         with self.assertRaises(ValidationError): self.plans.validate("project",self.plan())

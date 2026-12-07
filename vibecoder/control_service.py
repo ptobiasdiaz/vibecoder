@@ -227,8 +227,14 @@ class ControlService:
             self.audit(peer.actor, operation, "runtime_approval", approval_id, "SUCCEEDED", f"decisión {decision}")
             return result
         if operation == "workflow.status":
+            planning_validations=self.repository.query_all("""SELECT id,issue_id,state,correction_count,
+                max_corrections,diagnostics_json,failure_category,plan_revision_id,created_at,updated_at
+                FROM planning_validation_operations ORDER BY created_at,id""")
+            for item in planning_validations:
+                item["diagnostics"]=json.loads(str(item.pop("diagnostics_json")))
             return {"issues": self.repository.query_all("SELECT id,project_id,issue_number,status,updated_at FROM issue_workflows ORDER BY updated_at DESC"),
                     "plans": self.repository.query_all("SELECT p.id,p.issue_id,p.revision,p.contract_version,p.canonical_hash,m.status materialization_status,m.error materialization_error,p.created_at FROM plan_revisions p LEFT JOIN plan_materializations m ON m.plan_revision_id=p.id ORDER BY p.created_at DESC"),
+                    "planning_validations": planning_validations,
                     "agent_operations": self.repository.query_all("SELECT plan_revision_id,ordinal,operation,identifier,expected_revision,status,result_agent_id,result_revision FROM plan_agent_operations ORDER BY plan_revision_id,ordinal"),
                     "tasks": self.repository.query_all("""SELECT t.id,t.logical_id,t.visible_number,t.visible_ref,t.title,
                         t.canonical_branch,t.canonical_pr_title,i.issue_number,c.sequence plan_number,

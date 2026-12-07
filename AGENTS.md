@@ -79,6 +79,11 @@ validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
   Pure capacity waiting creates no effective attempt. Reserve worker capacity
   and agent exclusion transactionally before creating execution history; a
   post-reservation race remains a recorded pre-provider attempt.
+- M08.3 makes schema v12 bounded plan correction authoritative. Agent
+  identifiers use the shared domain grammar; invalid proposals are never
+  published, receive at most one durable full-plan correction, and never
+  consume approval or task-number identities. `NO_CHANGES` remains a
+  functional task failure in 0.0.2.
 - The CLI must never open SQLite. Mutations belong to the daemon and use kernel peer credentials.
 - The GitHub PAT is daemon-owned secret material. Never include it in domain
   objects, diagnostics, audit details, exceptions, URLs, arguments or plugin contracts.

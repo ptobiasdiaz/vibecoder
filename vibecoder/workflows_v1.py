@@ -175,7 +175,12 @@ class WorkflowService:
             if author not in authorized and "vibecoder:active" not in observed_names and not self.repository.query_one("SELECT 1 FROM issue_workflows WHERE id=?",(issue_id,)):
                 counts["discarded"] += self._discard(project_id,"ISSUE",str(remote_id),author,now,"UNAUTHORIZED_AUTHOR");continue
             if not self.repository.query_one("SELECT 1 FROM issue_workflows WHERE id=?", (issue_id,)):
-                self.repository.execute("INSERT INTO issue_workflows VALUES(?,?,?,?,?,?,?)", (issue_id,project_id,remote_id,number,"NEW",now,utc_now())); counts["issues"] += 1
+                # Polling can run concurrently in the daemon and through the
+                # administrative CLI. The stable remote identity makes the
+                # insert idempotent; the loser continues with the row created
+                # by the winner instead of surfacing a UNIQUE error.
+                inserted=self.repository.connection.execute("INSERT OR IGNORE INTO issue_workflows VALUES(?,?,?,?,?,?,?)", (issue_id,project_id,remote_id,number,"NEW",now,utc_now()))
+                counts["issues"] += int(inserted.rowcount==1)
             comments=list(api.comments(token, project["canonical_name"], number))
             self._enrich_publication_evidence(issue_id,comments)
             self._ingest_label_events(project,item,issue_id,authorized,api,token,counts)

@@ -30,6 +30,7 @@ from .github_labels import BY_NAME, LABELS, STATE_LABELS, aggregate_plan_state
 from .multi_agent_plans import (MAX_CORRECTIONS, MultiAgentPlanService,
     PlanValidationError, canonical_json, plan_output_schema,
     planning_policy_text)
+from .markdown import bullets, render_plan, string_list
 from .sqlite import SQLiteRepository
 from .task_naming import (canonical_branch, canonical_pr_title, has_task_marker,
                           pull_request_body, task_reference)
@@ -304,9 +305,9 @@ class WorkflowService:
         plan_info=self.repository.query_one("""SELECT p.revision,c.sequence FROM plan_revisions p
             JOIN plan_revision_cycles pc ON pc.plan_revision_id=p.id JOIN plan_cycles c ON c.id=pc.plan_id
             WHERE p.id=?""",(action["plan_revision_id"],))
-        task_lines=[f"- {row['visible_ref']} — {row['title']} — {row['agent']}" for row in self.repository.query_all(
+        task_lines=[f"{row['visible_ref']} — {row['title']} — {row['agent']}" for row in self.repository.query_all(
             "SELECT t.visible_ref,t.title,a.identifier agent FROM tasks t JOIN agents a ON a.id=t.agent_id WHERE t.plan_revision_id=? ORDER BY t.visible_number",(action["plan_revision_id"],))]
-        task_text=("\n\nTareas:\n\n"+"\n".join(task_lines)) if task_lines else ""
+        task_text=("\n\nTareas:\n\n"+bullets(task_lines)) if task_lines else ""
         self._publish_notice(str(action["issue_id"]),f"approved:{action['plan_revision_id']}",f"El plan p{plan_info['sequence']} (revisión {plan_info['revision']}) ha sido aprobado y materializado. El trabajo autorizado queda disponible para ejecución.{task_text}",api,token)
         return changed
 
@@ -347,7 +348,7 @@ class WorkflowService:
     def _publish_notice(self,issue_id,key,text,api,token):
         issue=self.repository.query_one("SELECT i.issue_number,r.canonical_name FROM issue_workflows i JOIN projects p ON p.id=i.project_id JOIN github_repositories r ON r.id=p.repository_id WHERE i.id=?",(issue_id,));body=f"**vibecoder · main**\n\n{text}\n\n<!-- vibecoder:notice:{key} -->";op=self._external("GITHUB_COMMENT","issue-label",issue_id,f"github:notice:{issue_id}:{key}",body)
         row=self.repository.query_one("SELECT status FROM external_operations WHERE id=?",(op,));
-        if row and row["status"]=="SUCCEEDED":return
+        if row and row["status"] in {"SUCCEEDED","UNKNOWN"}:return
         try:remote=api.post_comment(token,str(issue["canonical_name"]),int(issue["issue_number"]),body)
         except Exception:self._external_status(op,"UNKNOWN");return
         self._external_status(op,"SUCCEEDED",str(remote["id"]))
@@ -516,13 +517,20 @@ class WorkflowService:
         if not plan: raise NotFoundError("plan no encontrado")
         publication = self.repository.query_one("SELECT * FROM workflow_publications WHERE plan_revision_id=?", (plan_id,))
         if publication and publication["status"] == "SUCCEEDED": return publication
-        body = self._render_plan(plan); key = f"github:plan-comment:{plan_id}"; operation = self._external("GITHUB_COMMENT","plan",plan_id,key,body)
+        body = self._render_plan(plan); key = f"github:plan-comment:{plan_id}"
+        existing_operation=self.repository.query_one("SELECT id,payload_hash,status FROM external_operations WHERE idempotency_key=?",(key,))
+        operation=(str(existing_operation["id"]) if existing_operation else
+            self._external("GITHUB_COMMENT","plan",plan_id,key,body))
         token, _ = self.identity.credential_for_internal_use()
         for comment in self.api_factory().comments(token,str(plan["canonical_name"]),int(plan["issue_number"])):
             if f"{MARKER}{plan_id} -->" in str(comment.get("body") or ""):
                 comment_id=int(comment["id"]);now=utc_now();self._external_status(operation,"SUCCEEDED",str(comment_id))
                 if not publication:self.repository.execute("INSERT INTO workflow_publications VALUES(?,?,?,?,?,?,?)",(str(uuid.uuid4()),plan_id,operation,comment_id,"SUCCEEDED",now,now))
                 return self.repository.query_one("SELECT * FROM workflow_publications WHERE plan_revision_id=?",(plan_id,)) or {}
+        if existing_operation and existing_operation["payload_hash"]!=hashlib.sha256(body.encode()).hexdigest():
+            raise ConflictError("la publicación pendiente conserva un payload histórico distinto")
+        external=self.repository.query_one("SELECT status FROM external_operations WHERE id=?",(operation,))
+        if external and external["status"]=="UNKNOWN":raise ConflictError("la publicación del plan continúa UNKNOWN; no se repetirá ciegamente")
         try:
             response = self.api_factory().post_comment(token,str(plan["canonical_name"]),int(plan["issue_number"]),body)
         except Exception:
@@ -599,7 +607,8 @@ class WorkflowService:
         if not self.repository.query_one("SELECT 1 FROM workspaces WHERE id=?",(workspace_id,)):
             self.repository.execute("INSERT INTO workspaces VALUES(?,?,?,?,?,?,?,?,?)",(workspace_id,task["project_id"],"TASK",str(destination),task["base_branch"],start_sha,"READY",now,now))
         prompt=(f"Ejecutas {task['visible_ref']} del plan issue{task['issue_number']}-p{task['plan_number']} como agente permanente {assigned['identifier']} (revisión {task['agent_revision']}). "
-                f"Su identificador local aprobado fue {task['logical_id']}. Implementa exclusivamente: {task['description']}. Criterios: {task['acceptance_json']}. "
+                f"Su identificador local aprobado fue {task['logical_id']}. Implementa exclusivamente: {task['description']}. "
+                "Criterios de aceptación:\n"+bullets(string_list(str(task["acceptance_json"]),field="acceptance_json"))+"\n"
                 "No alteres el plan ni tus responsabilidades oficiales. Puedes proponer conocimiento técnico en Git dentro del alcance; "
                 "solo un merge humano lo consolida. Trabaja en el workspace asignado. No uses GitHub, no hagas push ni merge.")
         self.repository.execute("UPDATE task_runs SET workspace_id=?,status='RUNNING',updated_at=? WHERE id=?",(workspace_id,utc_now(),run_id));self.repository.execute("UPDATE workflow_attempts SET workspace_id=?,updated_at=? WHERE id=?",(workspace_id,utc_now(),attempt["id"]));self.repository.execute("UPDATE tasks SET status='RUNNING',updated_at=? WHERE id=?",(utc_now(),task_id))
@@ -967,6 +976,7 @@ class WorkflowService:
         for comment in api.comments(token,str(issue["canonical_name"]),int(issue["issue_number"])):
             if f"<!-- vibecoder:conversation:{publication_id} -->" in str(comment.get("body") or ""):
                 cid=int(comment["id"]);self._external_status(operation,"SUCCEEDED",str(cid));self._finish_conversation_publication(publication,response,publication_id,operation,cid,"SUCCEEDED",request_id);return self.repository.query_one("SELECT * FROM conversation_publications WHERE id=?",(publication_id,)) or {}
+        if publication and publication["status"]=="UNKNOWN":return publication
         try:remote=api.post_comment(token,str(issue["canonical_name"]),int(issue["issue_number"]),body)
         except Exception:
             self._external_status(operation,"UNKNOWN");self._finish_conversation_publication(publication,response,publication_id,operation,None,"UNKNOWN",request_id);self._barrier(f"publicación conversacional incierta {operation}");raise
@@ -1155,7 +1165,7 @@ class WorkflowService:
                 pr_title=canonical_pr_title(int(issue["issue_number"]),number,task.title)
                 self.repository.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (ids[task.logical_id],plan["id"],plan["issue_id"],task.logical_id,number,visible,task.title,branch,pr_title,
-                     agent.id,agent.current_revision,task.description,json.dumps(task.acceptance),"PENDING",now,now))
+                     agent.id,agent.current_revision,task.description,json.dumps(task.acceptance,ensure_ascii=False),"PENDING",now,now))
             for task in validated.tasks:
                 for dependency in task.dependencies: self.repository.execute("INSERT OR IGNORE INTO task_dependencies VALUES(?,?)", (ids[task.logical_id],ids[dependency]))
             self.repository.execute("UPDATE plan_materializations SET status='SUCCEEDED',operation_count=?,task_count=?,error=NULL,updated_at=? WHERE plan_revision_id=?",
@@ -1365,24 +1375,17 @@ class WorkflowService:
         verified=subprocess.run(("git","-C",str(path),"cat-file","-e",f"{sha}^{{commit}}"),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30,check=False,shell=False,env={"PATH":"/usr/bin:/bin","LANG":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null"})
         if verified.returncode:raise OperationError("GitHub y Git no confirmaron el mismo SHA base")
     def _external(self,kind,source_type,source_id,key,payload):
-        row=self.repository.query_one("SELECT id FROM external_operations WHERE idempotency_key=?",(key,))
-        if row:return str(row["id"])
-        oid=str(uuid.uuid4());now=utc_now();self.repository.execute("INSERT INTO external_operations VALUES(?,?,?,?,?,?,'INTENDED',NULL,'{}',?,?)",(oid,kind,source_type,source_id,key,hashlib.sha256(payload.encode()).hexdigest(),now,now));return oid
+        payload_hash=hashlib.sha256(payload.encode()).hexdigest()
+        row=self.repository.query_one("SELECT id,payload_hash FROM external_operations WHERE idempotency_key=?",(key,))
+        if row:
+            if row["payload_hash"]!=payload_hash:raise ConflictError("la identidad externa ya tiene un payload consolidado distinto")
+            return str(row["id"])
+        oid=str(uuid.uuid4());now=utc_now();self.repository.execute("INSERT INTO external_operations VALUES(?,?,?,?,?,?,'INTENDED',NULL,'{}',?,?)",(oid,kind,source_type,source_id,key,payload_hash,now,now));return oid
     def _external_status(self,oid,status,remote=None):self.repository.execute("UPDATE external_operations SET status=?,remote_reference=?,updated_at=? WHERE id=?",(status,remote,utc_now(),oid))
     def _barrier(self,reason):self.repository.execute("INSERT INTO recovery_barriers VALUES(?,?, 'ACTIVE',?,NULL,NULL)",(str(uuid.uuid4()),reason,utc_now()))
     def _render_plan(self,plan):
-        data=json.loads(str(plan["plan_json"]));lines=["**vibecoder · main**","",f"## Plan vibecoder — revisión {plan['revision']}","",f"Hash: `{plan['canonical_hash']}`",""]
-        lines += [f"**Objetivo:** {data['objective']}",""]
-        if data["agent_operations"]:
-            lines += ["### Cambios permanentes de agentes",""]
-            for operation in data["agent_operations"]:
-                revision=f" (revisión esperada {operation['expected_revision']})" if "expected_revision" in operation else ""
-                lines += [f"- **{operation['operation']} `{operation['identifier']}`{revision}**: {operation['justification']}"]
-            lines += [""]
-        if data["tasks"]:lines += ["### Tareas y asignaciones",""]
-        for task in data["tasks"]:lines += [f"- **{task['id']} — {task['title']}**: {task['description']}"]
-        lines += ["","Si confirmas este plan, añade la etiqueta `vibecoder:approve` a esta Issue.","",f"{MARKER}{plan['id']} -->"]
-        return "\n".join(lines)
+        return render_plan(data=json.loads(str(plan["plan_json"])),revision=int(plan["revision"]),
+            digest=str(plan["canonical_hash"]),plan_id=str(plan["id"]),marker_prefix=MARKER)
     def _git(self,path,*args):
         result=subprocess.run(("git",*args),cwd=path,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120,check=False,shell=False,env={"PATH":"/usr/bin:/bin","LANG":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"})
         if result.returncode:raise OperationError("operación Git local fallida")

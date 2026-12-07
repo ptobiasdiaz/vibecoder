@@ -6,6 +6,8 @@ import re
 import unicodedata
 from typing import Any, Mapping, Sequence
 
+from .markdown import bullets, string_list
+
 _PREFIX = re.compile(r"^(?:issue\d+-t\d+|task\s+[^:]+)\s*:\s*", re.IGNORECASE)
 _BRANCH = re.compile(r"vibecoder/issue[1-9][0-9]*-p[1-9][0-9]*-t[1-9][0-9]*\Z")
 MAX_PR_TITLE = 256
@@ -83,12 +85,14 @@ def pull_request_body(*, task: Mapping[str, Any], dependencies: Sequence[str],
         "publication_attempt_number": int(attempt["attempt_number"]),
     }
     encoded = json.dumps(metadata, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    acceptance=string_list(str(task["acceptance_json"]),field="acceptance_json")
     return "\n".join((
         f"Closes #{int(task['issue_number'])}", "",
         "## Trabajo aprobado", "",
-        f"- Objetivo: {task['description']}",
-        f"- Criterios de aceptación: {task['acceptance_json']}",
-        "- Revisión y merge: exclusivamente humanos", "",
+        "### Objetivo", "",str(task["description"]),"",
+        "### Criterios de aceptación", "",bullets(acceptance,empty="Ninguno."),"",
+        "### Dependencias", "",bullets(tuple(f"`{item}`" for item in dependencies),empty="Ninguna."),"",
+        "Revisión y merge: exclusivamente humanos.", "",
         "## Trazabilidad", "", "```json", encoded, "```", "",
         metadata_marker(str(task["id"])),
     ))

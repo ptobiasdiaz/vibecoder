@@ -34,6 +34,11 @@ SQLite determina el estado; GitHub solo lo representa. El daemon reconcilia esta
 
 Main publica revisiones inmutables con digest, agentes, tareas, asignaciones, dependencias y criterios. Preguntas ordinarias no invalidan; una solicitud de cambio crea otra revisión. Tras `vibecoder:approve`, la materialización transaccional crea agentes/definiciones, tareas y DAG una sola vez.
 
+La revisión visible usa Markdown para listas y conserva nombres, descripciones
+y criterios Unicode. Esta presentación no forma parte del cálculo del digest:
+la fuente aprobable continúa siendo el contrato canónico inmutable. Un payload
+de publicación ya consolidado no se regenera bajo la misma identidad.
+
 Cada tarea conserva UUID interno, ID local de propuesta y número visible acumulativo por Issue. Propuestas, revisiones, planes administrativos, retries y correcciones no consumen números. Los números confirmados nunca se reutilizan ni determinan dependencias.
 
 ```text

@@ -179,6 +179,14 @@ class NaturalConversationTests(unittest.TestCase):
         with self.assertRaises(OSError):self.service.publish_conversation(request)
         self.assertEqual(len(self.workers.calls),1);self.api.post_comment=original;result=self.service.reconcile_unknown();self.assertEqual(result["confirmed"],1);self.assertEqual(sum("vibecoder:conversation:" in x["body"] for x in self.api.posted),1);self.assertEqual(self.repo.query_one("SELECT state FROM conversation_requests WHERE id=?",(request,))["state"],"COMPLETED")
 
+    def test_unknown_conversation_without_remote_marker_is_not_reposted(self):
+        request=self.ingest();self.workers.push({"version":1,"intent":"ANSWER","response":"Respuesta con ñ y `código`."});self.service.interpret_message(request);calls=[]
+        def lost(*args):calls.append(args);raise OSError("lost response")
+        self.api.post_comment=lost
+        with self.assertRaises(OSError):self.service.publish_conversation(request)
+        result=self.service.publish_conversation(request)
+        self.assertEqual(result["status"],"UNKNOWN");self.assertEqual(len(calls),1)
+
     def test_backup_contains_pending_and_completed_conversation_state(self):
         request=self.ingest();self.workers.push({"version":1,"intent":"ANSWER","response":"Persist me"});self.service.interpret_message(request);self.service.publish_conversation(request);self.repo.execute("INSERT INTO operational_pauses VALUES('pause','GLOBAL',NULL,'ALL','backup','test',?,NULL)",(NOW,));state=Path(self.temp.name);maintenance=MaintenanceService(self.repo,state,state/"backups");backup=maintenance.create_backup("test");copy=sqlite3.connect(Path(backup["path"])/"vibecoder.db")
         try:

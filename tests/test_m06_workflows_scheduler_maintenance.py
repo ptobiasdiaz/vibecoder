@@ -15,7 +15,7 @@ from vibecoder.maintenance_v1 import MaintenanceService
 from vibecoder.scheduler_v1 import PersistentScheduler
 from vibecoder.sqlite import SQLiteRepository
 from vibecoder.workflows_v1 import WorkflowService
-from vibecoder.errors import (RetryDeferred, ValidationError,
+from vibecoder.errors import (ConflictError, RetryDeferred, ValidationError,
                               WorkerUnavailableError)
 from vibecoder.hybrid_sessions import AgentBusyError
 
@@ -207,6 +207,38 @@ class M06WorkflowTests(unittest.TestCase):
         after=self.repo.query_one("SELECT count(*) n FROM scheduled_jobs WHERE kind='PUBLISH_PLAN'")["n"]
         self.assertEqual(same["id"],plan["id"])
         self.assertEqual(after,before+1)
+
+    def test_unknown_plan_publication_is_reconciled_by_marker_and_never_blindly_reposted(self):
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");plan=self.service.generate_plan(issue["id"])
+        calls=[]
+        def lost(*args):calls.append(args);raise OSError("lost response")
+        self.api.post_comment=lost
+        with self.assertRaises(OSError):self.service.publish_plan(plan["id"])
+        with self.assertRaises(ConflictError):self.service.publish_plan(plan["id"])
+        self.assertEqual(len(calls),1)
+        self.api.comments=lambda *args:[{"id":812,"body":f"historical body\n\n<!-- vibecoder:plan:{plan['id']} -->"}]
+        publication=self.service.publish_plan(plan["id"]);self.assertEqual(publication["github_comment_id"],812);self.assertEqual(len(calls),1)
+
+    def test_historical_pending_plan_payload_is_not_regenerated_under_same_identity(self):
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");plan=self.service.generate_plan(issue["id"])
+        key=f"github:plan-comment:{plan['id']}";now="2026-01-01T00:00:00+00:00"
+        self.repo.execute("INSERT INTO external_operations VALUES('historical','GITHUB_COMMENT','plan',?,?,?,'INTENDED',NULL,'{}',?,?)",
+            (plan["id"],key,__import__('hashlib').sha256(b"old renderer body").hexdigest(),now,now))
+        posted_before=len(self.api.posted)
+        with self.assertRaises(ConflictError):self.service.publish_plan(plan["id"])
+        self.assertEqual(len(self.api.posted),posted_before)
+        self.api.comments=lambda *args:[{"id":813,"body":f"old renderer body\n\n<!-- vibecoder:plan:{plan['id']} -->"}]
+        publication=self.service.publish_plan(plan["id"]);self.assertEqual(publication["github_comment_id"],813)
+
+    def test_unknown_deterministic_notice_is_not_reposted_blindly(self):
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");calls=[]
+        def lost(*args):calls.append(args);raise OSError("lost response")
+        self.api.post_comment=lost
+        self.service._publish_notice(issue["id"],"stable-incident","Incidencia con ñ",self.api,"token")
+        self.service._publish_notice(issue["id"],"stable-incident","Incidencia con ñ",self.api,"token")
+        self.assertEqual(len(calls),1)
+        self.assertEqual(self.repo.query_one("SELECT status FROM external_operations WHERE idempotency_key=?",
+            (f"github:notice:{issue['id']}:stable-incident",))["status"],"UNKNOWN")
     def test_unverified_plan_marker_is_discarded_and_cannot_reach_agent_context(self):
         self.api.comments=lambda token,repository,number:[{"id":700,"user":{"id":7},"body":f"generated {__import__('vibecoder.workflows_v1',fromlist=['MARKER']).MARKER}opaque -->","created_at":"2026-01-01T00:00:01+00:00"}]
         self.service.poll("project")

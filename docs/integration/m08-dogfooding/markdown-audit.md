@@ -16,19 +16,26 @@ JSON y secuencias `\uXXXX`. El render del plan omite criterios/dependencias y
 también necesita una presentación estructurada. Metadatos de PR sí deben seguir
 como bloque JSON legible y separado.
 
-## Diseño M08.4
+## Implementación M08.4
 
-Crear renderizadores puros para plan, tarea, aceptación, operaciones de agente,
-errores e historial Markdown. Criterios y decisiones son listas `- elemento`;
-diccionarios de presentación usan etiquetas estables. Unicode se emite como
-UTF-8 real. No se aplica `unicode_escape` ni se decodifican cadenas, porque
-alteraría barras, regex y texto literal `\uXXXX`.
+Se incorporaron renderizadores puros para planes, criterios y listas de
+presentación. Criterios y decisiones son listas `- elemento`; los campos del
+plan utilizan etiquetas estables. Unicode se conserva como valor lógico real.
+No se aplica `unicode_escape` ni se reinterpretan cadenas, porque alteraría
+barras, regex, rutas y texto literal `\uXXXX`.
 
-Se escapan caracteres capaces de romper la estructura Markdown solo cuando el
-campo es texto, y se preservan bloques de código explícitos. Marcadores HTML,
-JSON canónico, hashes y cuerpos históricos no se reescriben, por lo que digest
-y aprobaciones permanecen idénticos.
+Los saltos de línea de elementos se indentan dentro de la lista, preservando
+Markdown legítimo y bloques de código. Marcadores HTML, JSON canónico, hashes y
+cuerpos históricos no se reescriben, por lo que digest y aprobaciones
+permanecen idénticos.
 
-Pruebas: tildes, ñ, apertura, alfabetos no latinos, emoji, comillas, barras,
-saltos, listas/diccionarios, código Markdown, HTML/marker y texto literal
-`\u00f1`. Se comparará el plan_json/hash antes y después del render.
+La identidad externa incorpora el hash del payload consolidado: un render
+nuevo no puede reutilizar una clave existente con otro cuerpo. Las operaciones
+`UNKNOWN` solo se confirman mediante su marcador remoto; nunca se reintentan
+ciegamente. La cobertura compara `plan_json` y hashes antes/después e incluye
+tildes, ñ, apertura, alfabetos no latinos, emoji, no BMP, combinantes,
+comillas, barras, saltos, código Markdown, HTML/marker y texto literal
+`\u00f1`.
+
+Estado: **corregido offline**. La comprobación de presentación real en GitHub
+queda pendiente de M08.7.

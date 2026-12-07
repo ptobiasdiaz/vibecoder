@@ -93,3 +93,19 @@ Mecanismo exacto de correlación de preguntas cuando un comentario contiene vari
   clasificación y autorización vinculadas a eventos concretos.
 - Una aprobación solo se considera vigente para el HEAD revisado. Merge se verifica
   separadamente; `closed` no significa `merged`.
+
+## Perfil M08.4 — presentación y payloads históricos
+
+- El JSON canónico que identifica revisiones no es una plantilla Markdown y no
+  cambia al mejorar la presentación.
+- Listas de criterios, decisiones y dependencias se renderizan desde valores
+  tipados; no se interpola su serialización JSON.
+- El valor lógico publicado conserva Unicode y también secuencias literales
+  como `\u00f1` o `C:\Users\example`. El escape propio del transporte HTTP no
+  cambia ese valor.
+- Una operación externa pendiente conserva el hash del cuerpo con el que fue
+  creada. Un render posterior no lo sustituye bajo la misma identidad.
+- Una publicación `UNKNOWN` se confirma por marcador remoto o permanece
+  bloqueada; no se repite con un cuerpo nuevo.
+- Comentarios y PR históricos no se editan ni se vuelven a publicar por razones
+  de presentación.

@@ -84,6 +84,9 @@ validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
   published, receive at most one durable full-plan correction, and never
   consume approval or task-number identities. `NO_CHANGES` remains a
   functional task failure in 0.0.2.
+- M08.4 separates canonical JSON, transport JSON and Markdown presentation.
+  Never change digests or a persisted external payload merely to improve
+  rendering; reconcile UNKNOWN publications by their original evidence.
 - The CLI must never open SQLite. Mutations belong to the daemon and use kernel peer credentials.
 - The GitHub PAT is daemon-owned secret material. Never include it in domain
   objects, diagnostics, audit details, exceptions, URLs, arguments or plugin contracts.

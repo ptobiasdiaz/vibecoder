@@ -6,8 +6,8 @@ Ningún escenario está superado en M08.0.
 |---|---|---|---|---|---|
 | AC08-01 | plan con agente inválido no elegible | planner, M08.3 | PASS offline: dominio/schema/rutas de plan | focalizada | aprobación exacta |
 | AC08-02 | corrección sin duplicados/referencias rotas | planner, M08.3 | PASS offline: diagnóstico + corrección completa acotada | no imprescindible | atomicidad |
-| AC08-03 | Unicode Markdown correcto | render, M08.4 | snapshots UTF-8 | comentario real | conversación/PR |
-| AC08-04 | render no cambia digest | render, M08.4 | hash antes/después | no | revisión inmutable |
+| AC08-03 | Unicode Markdown correcto | render, M08.4 | PASS offline: valores tipados, listas, multilínea y escapes literales | comentario real | conversación/PR |
+| AC08-04 | render no cambia digest | render, M08.4 | PASS offline: hash conocido, revisión y payload histórico protegidos | no | revisión inmutable |
 | AC08-05 | fallo notificado sin inferencia | outbox, M08.5 | adapter GitHub | sí | identidad main |
 | AC08-06 | deduplicación tras reinicio/ambigüedad | ledger, M08.5 | fault injection | focalizada | idempotencia/UNKNOWN |
 | AC08-07 | recuperación comunicada | outbox, M08.5 | transición durable | sí | historial |
@@ -32,7 +32,7 @@ Ningún escenario está superado en M08.0.
 | AC08-26 | identidades/historia/números/ledger | migration, M08.1–7 | PASS offline: migración aditiva/FK | sí | M07.1–M07.8 |
 | AC08-27 | update no limpia UNKNOWN | migration, M08.1–7 | PASS offline: fixture UNKNOWN poblado | tareas reales | barreras |
 | AC08-28 | backup preserva resoluciones | recovery, M08.1 | PASS offline: SQLite íntegro en backup | focalizada | recuperación |
-| AC08-29 | regresión completa | todos, M08.7 | PASS parcial M08.3: 313 pruebas offline | smoke | todas |
+| AC08-29 | regresión completa | todos, M08.7 | PASS parcial M08.4: 324 pruebas, 0 fallos, 0 omisiones | smoke | todas |
 | AC08-30 | tareas reales recuperables si es seguro | recovery, M08.7 | evidencia complementaria | obligatoria | UNKNOWN/fencing |
 
 ## Cobertura transversal

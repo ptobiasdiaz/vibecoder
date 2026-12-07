@@ -59,9 +59,11 @@
   directamente. Otros renderizadores también mezclan datos y presentación,
   aunque el JSON canónico usa correctamente `ensure_ascii=False`.
 - **Impacto:** presentación deficiente; no afecta digest, autorización ni datos.
-- **Propuesta/prioridad/hito:** renderizadores Markdown tipados, escape
-  contextual y listas; conservar serialización canónica en M08.4; media.
-- **Aceptación/estado:** AC08-03/04; reproducible offline, pendiente.
+- **Solución/prioridad/hito:** renderizadores Markdown tipados y listas;
+  decodificación exclusiva de contratos JSON conocidos; serialización
+  canónica intacta; M08.4, media.
+- **Aceptación/estado:** AC08-03/04 PASS offline; Unicode, escapes literales,
+  digest e idempotencia cubiertos. Evidencia GitHub real pendiente de M08.7.
 
 ## DF02-05 — Falta temporal de capacidad
 

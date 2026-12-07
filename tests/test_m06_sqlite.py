@@ -41,7 +41,7 @@ class SQLiteTests(unittest.TestCase):
         db.execute("INSERT INTO project_authorized_users VALUES(?,?,?,?,?)", ("p", 1, "alice", NOW, None))
         with self.assertRaises(ConflictError):
             db.remove_project_authorization("p", 1)
-        with self.assertRaises(ConflictError):
+        with self.assertRaisesRegex(ConflictError,r"INSERT INTO project_authorized_users"):
             db.execute("INSERT INTO project_authorized_users VALUES(?,?,?,?,?)", ("p", 1, "other", NOW, None))
         with self.assertRaises(RuntimeError):
             with db.transaction():

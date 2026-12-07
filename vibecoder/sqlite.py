@@ -174,7 +174,12 @@ class SQLiteRepository:
         try:
             self.connection.execute(sql, tuple(parameters))
         except sqlite3.IntegrityError as exc:
-            raise ConflictError(str(exc)) from exc
+            # Report only the operation and target relation. Parameters may
+            # contain secret references or private content and must never be
+            # copied into diagnostics.
+            words=sql.strip().replace("\n"," ").split()
+            operation=" ".join(words[:3]) if words else "SQL"
+            raise ConflictError(f"{exc} [{operation}]") from exc
 
     def query_one(self, sql: str, parameters: Sequence[object] = ()) -> dict[str, Any] | None:
         row = self.connection.execute(sql, tuple(parameters)).fetchone()

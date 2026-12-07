@@ -181,6 +181,13 @@ class WorkflowService:
                 # by the winner instead of surfacing a UNIQUE error.
                 inserted=self.repository.connection.execute("INSERT OR IGNORE INTO issue_workflows VALUES(?,?,?,?,?,?,?)", (issue_id,project_id,remote_id,number,"NEW",now,utc_now()))
                 counts["issues"] += int(inserted.rowcount==1)
+            # Existing 0.0.2 databases may legitimately retain an older UUID
+            # for the same authoritative remote issue identity. Never replace
+            # that identity and never use a freshly derived, non-persisted UUID
+            # as a foreign key after INSERT OR IGNORE lost a race/collision.
+            persisted_issue=self.repository.query_one("SELECT id FROM issue_workflows WHERE project_id=? AND (github_issue_id=? OR issue_number=?) ORDER BY CASE WHEN github_issue_id=? THEN 0 ELSE 1 END LIMIT 1",(project_id,remote_id,number,remote_id))
+            if not persisted_issue:raise ConflictError("no se pudo consolidar la identidad persistente de la Issue")
+            issue_id=str(persisted_issue["id"])
             comments=list(api.comments(token, project["canonical_name"], number))
             self._enrich_publication_evidence(issue_id,comments)
             self._ingest_label_events(project,item,issue_id,authorized,api,token,counts)

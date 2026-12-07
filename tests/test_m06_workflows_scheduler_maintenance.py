@@ -131,7 +131,7 @@ class M06WorkflowTests(unittest.TestCase):
         def racing_query(sql,parameters=()):
             nonlocal injected
             if not injected and "SELECT 1 FROM issue_workflows WHERE id=" in sql:
-                injected=True;issue_id=str(uuid.uuid5(uuid.NAMESPACE_URL,"github-issue:101"));now="2026-01-01T00:00:00+00:00"
+                injected=True;issue_id="historical-issue-identity";now="2026-01-01T00:00:00+00:00"
                 self.repo.execute("INSERT INTO issue_workflows VALUES(?,?,?,?,?,?,?)",(issue_id,"project",101,1,"NEW",now,now))
                 return None
             return original(sql,parameters)
@@ -139,6 +139,7 @@ class M06WorkflowTests(unittest.TestCase):
         result=self.service.poll("project")
         self.assertEqual(result["issues"],0)
         self.assertEqual(original("SELECT count(*) n FROM issue_workflows WHERE github_issue_id=101")["n"],1)
+        self.assertEqual(original("SELECT issue_id FROM github_label_events WHERE remote_event_id='1'")["issue_id"],"historical-issue-identity")
 
     def test_explicit_plan_invalid_identifier_is_corrected_once_before_revision(self):
         self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");original=self.service.workers.execute;calls=[]

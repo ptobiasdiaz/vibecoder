@@ -72,6 +72,13 @@ validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
 - M07.8 makes schema v9 Issue-scoped cumulative task numbers authoritative.
   Public task IDs, canonical branches and PR titles are immutable materialized
   results; proposals, retries, corrections and administrative plans consume no numbers.
+- M08.1 makes schema v10 controlled UNKNOWN recovery authoritative. Prefer
+  evidence-based reconciliation; exceptional administrative resolutions retain
+  uncertainty, require future-safety checks and never declare arbitrary success.
+- M08.2 makes schema v11 capacity waits and worker reservations authoritative.
+  Pure capacity waiting creates no effective attempt. Reserve worker capacity
+  and agent exclusion transactionally before creating execution history; a
+  post-reservation race remains a recorded pre-provider attempt.
 - The CLI must never open SQLite. Mutations belong to the daemon and use kernel peer credentials.
 - The GitHub PAT is daemon-owned secret material. Never include it in domain
   objects, diagnostics, audit details, exceptions, URLs, arguments or plugin contracts.

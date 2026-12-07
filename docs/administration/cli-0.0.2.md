@@ -112,7 +112,7 @@ servicios ni elimina barreras: solo impide trabajo nuevo.
 Una referencia `issue25-t4` solo es inequívoca si existe un único candidato en
 los proyectos registrados. Ante colisión se rechaza la resolución; use el UUID
 que muestra `workflow status --json`.
-# Recuperación administrativa de UNKNOWN (schema v10)
+# Recuperación administrativa de UNKNOWN (introducida en schema v10; runtime actual v11)
 
 ```bash
 sudo vibecoder task inspect TASK
@@ -139,3 +139,8 @@ idempotentemente una petición cuya respuesta se perdió.
 Códigos: 0 operación/inspección satisfactoria; 2 uso; 3 daemon inaccesible; 4
 autorización; 5 error remoto/interno; 6 resolución rechazada o incertidumbre que
 persiste. No existen `completed`, `force`, `delete` ni `ignore`.
+
+`vibecoder status --json`, `vibecoder workflow status --json` y
+`vibecoder job list --json` distinguen la espera de capacidad mediante
+`capacity_wait_count`, `wait_category`, `wait_reason`, `wait_started_at`,
+`next_check_at` y `reevaluation_count`. Esperar capacidad no crea un intento.

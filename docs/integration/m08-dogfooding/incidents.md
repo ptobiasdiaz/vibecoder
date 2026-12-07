@@ -70,12 +70,11 @@
   capacidad se clasifica pre-proveedor, libera lease, cierra run/intento y
   devuelve tarea/job a espera. `ee0a310` corrige además leases de jobs largos
   sin heartbeat, descubiertos después de la release.
-- **Riesgo:** backoff fijo de cinco segundos crea numerosos intentos, runs y
-  workspaces durante indisponibilidad prolongada; se observaron 35 intentos en
-  dogfooding. No debe confundirse capacidad con errores internos.
-- **Propuesta/prioridad/hito:** consolidar ambos commits, esperar capacidad antes
-  de crear intento o aplicar backoff persistente acotado en M08.2; crítica.
-- **Aceptación/estado:** AC08-08–10; hotfix parcial presente, no aceptado aún.
+- **Riesgo resuelto:** el backoff fijo creaba numerosos intentos, runs y
+  workspaces; se observaron 35 intentos en dogfooding.
+- **Corrección consolidada:** M08.2 reserva capacidad antes del intento, persiste
+  un episodio estable y aplica backoff 5–300 s con reactivación por capacidad.
+- **Aceptación/estado:** AC08-08–10 PASS offline; evidencia live pendiente M08.7.
 
 ## DF02-06 — Recuperación administrativa de UNKNOWN
 

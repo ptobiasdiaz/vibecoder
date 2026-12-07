@@ -232,10 +232,15 @@ class ControlService:
                     "agent_operations": self.repository.query_all("SELECT plan_revision_id,ordinal,operation,identifier,expected_revision,status,result_agent_id,result_revision FROM plan_agent_operations ORDER BY plan_revision_id,ordinal"),
                     "tasks": self.repository.query_all("""SELECT t.id,t.logical_id,t.visible_number,t.visible_ref,t.title,
                         t.canonical_branch,t.canonical_pr_title,i.issue_number,c.sequence plan_number,
-                        a.identifier agent,t.agent_revision,t.status,t.updated_at
+                        a.identifier agent,t.agent_revision,t.status,t.updated_at,
+                        cw.category wait_category,cw.reason wait_reason,cw.first_detected_at wait_started_at,
+                        cw.next_check_at,cw.reevaluation_count
                         FROM tasks t JOIN agents a ON a.id=t.agent_id JOIN issue_workflows i ON i.id=t.issue_id
                         JOIN plan_revision_cycles pc ON pc.plan_revision_id=t.plan_revision_id
-                        JOIN plan_cycles c ON c.id=pc.plan_id ORDER BY i.project_id,i.issue_number,t.visible_number"""),
+                        JOIN plan_cycles c ON c.id=pc.plan_id
+                        LEFT JOIN scheduled_jobs sj ON sj.kind='EXECUTE_TASK' AND sj.source_id=t.id AND sj.state='PENDING'
+                        LEFT JOIN capacity_waits cw ON cw.job_id=sj.id AND cw.state='WAITING'
+                        ORDER BY i.project_id,i.issue_number,t.visible_number"""),
                     "conversations": self.repository.query_all("""SELECT q.id,i.issue_number,q.kind,q.state,
                         a.identifier target_agent,q.attempt_count,q.error_category,q.created_at,q.updated_at
                         FROM conversation_requests q JOIN issue_workflows i ON i.id=q.issue_id
@@ -315,7 +320,11 @@ class ControlService:
                 conversation_id=arguments.get("conversation"),turn_id=arguments.get("turn"),
                 limit=int(arguments["limit"]),before=arguments.get("before"),max_cursor=arguments.get("max_cursor"))
         if operation == "job.list":
-            return {"jobs":self.repository.query_all("SELECT id,kind,source_type,source_id,state,attempts,eligible_at,updated_at FROM scheduled_jobs ORDER BY created_at DESC LIMIT 200")}
+            return {"jobs":self.repository.query_all("""SELECT j.id,j.kind,j.source_type,j.source_id,j.state,
+                j.attempts,j.eligible_at,j.updated_at,c.category wait_category,c.reason wait_reason,
+                c.first_detected_at wait_started_at,c.next_check_at,c.reevaluation_count
+                FROM scheduled_jobs j LEFT JOIN capacity_waits c ON c.job_id=j.id AND c.state='WAITING'
+                ORDER BY j.created_at DESC LIMIT 200""")}
         if operation.startswith("maintenance."):
             if self.maintenance is None:raise ValueError("mantenimiento no disponible")
             if operation == "maintenance.status":return self.maintenance.status()
@@ -349,7 +358,9 @@ class ControlService:
         github_row = self.repository.query_one("SELECT status FROM github_identity WHERE singleton=1")
         github = GitHubConnectivity(github_row["status"]) if github_row else GitHubConnectivity.UNCONFIGURED
         ready_workers = int(self.repository.query_one(
-            "SELECT count(*) AS n FROM workers WHERE status='READY' AND active_executions<concurrency_limit")["n"])
+            """SELECT count(*) AS n FROM workers w WHERE status='READY'
+               AND active_executions+(SELECT count(*) FROM worker_capacity_reservations r
+                   WHERE r.worker_id=w.id AND r.status='RESERVED')<concurrency_limit""")["n"])
         all_workers = int(self.repository.query_one("SELECT count(*) AS n FROM workers WHERE status<>'RETIRED'")["n"])
         execution = (ExecutionCapacity.AVAILABLE if ready_workers else
                      ExecutionCapacity.DEGRADED if all_workers else ExecutionCapacity.NO_WORKER)
@@ -358,6 +369,8 @@ class ControlService:
             "SELECT 1 FROM operational_pauses WHERE scope_type='GLOBAL' AND scope_id IS NULL AND kind='ALL' AND released_at IS NULL LIMIT 1") is not None
         barrier_count = int(self.repository.query_one(
             "SELECT count(*) AS n FROM recovery_barriers WHERE status='ACTIVE'")["n"])
+        capacity_wait_count = int(self.repository.query_one(
+            "SELECT count(*) AS n FROM capacity_waits WHERE state='WAITING'")["n"])
         state = derive_operational_state(github, execution,
             administratively_paused=paused, recovery_barrier=barrier_count > 0,
             projects_available=project_count > 0, eligible_work=False)
@@ -372,6 +385,7 @@ class ControlService:
             "administratively_paused": paused,
             "recovery_barrier": barrier_count > 0,
             "recovery_barrier_count": barrier_count,
+            "capacity_wait_count": capacity_wait_count,
             "project_count": project_count,
             "ready_worker_count": ready_workers,
             "daemon_available": True,

@@ -11,9 +11,9 @@ Ningún escenario está superado en M08.0.
 | AC08-05 | fallo notificado sin inferencia | outbox, M08.5 | adapter GitHub | sí | identidad main |
 | AC08-06 | deduplicación tras reinicio/ambigüedad | ledger, M08.5 | fault injection | focalizada | idempotencia/UNKNOWN |
 | AC08-07 | recuperación comunicada | outbox, M08.5 | transición durable | sí | historial |
-| AC08-08 | capacidad no crea UNKNOWN | scheduler, M08.2 | workers simulados | sí | retries/fencing |
-| AC08-09 | capacidad recuperada continúa | scheduler, M08.2 | reinicio/capacidad | sí | neutralidad worker |
-| AC08-10 | espera prolongada acotada | scheduler, M08.2 | reloj simulado/contadores | no | persistencia |
+| AC08-08 | capacidad no crea UNKNOWN | scheduler, M08.2 | PASS offline: espera pre-intento | sí | retries/fencing |
+| AC08-09 | capacidad recuperada continúa | scheduler, M08.2 | PASS offline: reserva + intento único | sí | neutralidad worker |
+| AC08-10 | espera prolongada acotada | scheduler, M08.2 | PASS offline: 24 h/294 checks/1 episodio/0 intentos | no | persistencia |
 | AC08-11 | inspección de tarea UNKNOWN | recovery, M08.1 | PASS offline: DB sintética/redacción | tareas reales | observabilidad |
 | AC08-12 | pre-proveedor demostrado recuperable | recovery, M08.1 | PASS offline: categoría y ausencia de referencia | focalizada | no retry ciego |
 | AC08-13 | resolución excepcional segura | recovery, M08.1 | PASS offline: retry/fail/cancel | sí | autorización |
@@ -32,7 +32,7 @@ Ningún escenario está superado en M08.0.
 | AC08-26 | identidades/historia/números/ledger | migration, M08.1–7 | PASS offline: migración aditiva/FK | sí | M07.1–M07.8 |
 | AC08-27 | update no limpia UNKNOWN | migration, M08.1–7 | PASS offline: fixture UNKNOWN poblado | tareas reales | barreras |
 | AC08-28 | backup preserva resoluciones | recovery, M08.1 | PASS offline: SQLite íntegro en backup | focalizada | recuperación |
-| AC08-29 | regresión completa | todos, M08.7 | suite completa | smoke | todas |
+| AC08-29 | regresión completa | todos, M08.7 | PASS parcial M08.2: suite offline completa | smoke | todas |
 | AC08-30 | tareas reales recuperables si es seguro | recovery, M08.7 | evidencia complementaria | obligatoria | UNKNOWN/fencing |
 
 ## Cobertura transversal

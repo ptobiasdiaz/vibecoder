@@ -185,6 +185,11 @@ class RecoveryService:
     def inspect_task(self, query: str) -> dict[str, Any]:
         task = self._task(query); related = self._correlated(task); evidence = self._evidence(task, related)
         attempt, run, execution, session, lease = (related[k] for k in ("attempt", "run", "execution", "session", "lease"))
+        capacity_wait=self.repository.query_one("""SELECT c.* FROM capacity_waits c JOIN scheduled_jobs j ON j.id=c.job_id
+            WHERE j.kind='EXECUTE_TASK' AND j.source_id=? ORDER BY c.updated_at DESC LIMIT 1""",(task["id"],))
+        capacity_reservation=self.repository.query_one("""SELECT id,job_id,worker_id,status,created_at,consumed_at,
+            released_at,release_reason FROM worker_capacity_reservations WHERE task_id=?
+            ORDER BY created_at DESC LIMIT 1""",(task["id"],))
         actions: dict[str, dict[str, Any]] = {}
         ambiguous = any(e.kind == "EXTERNAL_EFFECTS" and e.state is EvidenceState.UNKNOWN for e in evidence)
         local_unknown = any(e.kind == "LOCAL_GIT" and e.state is EvidenceState.UNKNOWN for e in evidence)
@@ -203,6 +208,7 @@ class RecoveryService:
                 "execution": self._safe_execution(execution), "session": self._safe_session(session),
                 "lease": self._safe_lease(lease), "worker": related["worker"],
                 "workspace": self._safe_workspace(related["workspace"]), "handles": related["handles"],
+                "capacity_wait": capacity_wait, "capacity_reservation": capacity_reservation,
                 "external_operations": related["external_operations"], "barriers": related["barriers"],
                 "evidence": [item.public() for item in evidence], "actions": actions,
                 "resolutions": self.list_resolutions(task_id=str(task["id"]))["resolutions"]}

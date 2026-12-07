@@ -42,17 +42,15 @@ independiente y prueba que otro runner no crea barrera tras el vencimiento
 original. M08.2 debe consolidar esta corrección junto al hotfix; no es una
 implementación realizada por M08.0.
 
-## Cobertura pendiente para M08.2
+## Consolidación M08.2
 
-- dos tareas/un worker y varios runners;
-- cero READY y todos ocupados;
-- transición a DRAINING y desaparición durante selección;
-- reinicio y cancelación durante espera;
-- recuperación de capacidad sin duplicar intento;
-- indisponibilidad prolongada con cota de filas/notificaciones;
-- errores internos, preparación, launcher y post-bind;
-- heartbeat fallido, fencing tardío y job concluido concurrentemente;
-- backup/restore de espera y regresiones de AC-11, UNKNOWN y retirada.
+El scheduler v11 reserva capacidad antes del intento y persiste un único
+episodio de espera. Conserva la ruta de `47496b2` sólo para la carrera posterior
+a la reserva. El heartbeat de `ee0a310` permanece y la recuperación no interpreta
+su ausencia como terminación.
 
-Hasta completar esa matriz, `47496b2` se considera hotfix correcto pero no
-consolidación definitiva.
+La simulación de 24 horas produjo 294 reevaluaciones, una fila de espera y cero
+intentos/runs/workspaces/sesiones/leases/inferencias. La recuperación de
+capacidad creó un único intento. Las carreras de agente, worker no READY,
+reinicio y ejecución larga están cubiertas offline. La evidencia live se reserva
+a M08.7.

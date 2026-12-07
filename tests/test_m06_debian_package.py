@@ -53,7 +53,7 @@ class DebianPackageTests(unittest.TestCase):
             fields=subprocess.check_output(("dpkg-deb","-f",str(artifact),"Package","Version","Architecture"),text=True).splitlines()
             self.assertEqual(fields,["Package: vibecoder","Version: 0.0.2","Architecture: amd64"])
             contents=subprocess.check_output(("dpkg-deb","-c",str(artifact)),text=True)
-            for path in ("./usr/bin/vibecoder","./usr/bin/vibecoderd","./usr/bin/vibecoder-worker-launcherd","./usr/lib/systemd/system/vibecoder.service","./usr/lib/systemd/system/vibecoder-worker-launcher.service","./usr/share/vibecoder/codex-artifacts.json","./usr/share/man/man1/vibecoder.1.gz","./usr/lib/python3/dist-packages/vibecoder/recovery.py","./usr/lib/python3/dist-packages/vibecoder/migrations/0009_schema.sql","./usr/lib/python3/dist-packages/vibecoder/migrations/0010_unknown_recovery.sql"):
+            for path in ("./usr/bin/vibecoder","./usr/bin/vibecoderd","./usr/bin/vibecoder-worker-launcherd","./usr/lib/systemd/system/vibecoder.service","./usr/lib/systemd/system/vibecoder-worker-launcher.service","./usr/share/vibecoder/codex-artifacts.json","./usr/share/man/man1/vibecoder.1.gz","./usr/lib/python3/dist-packages/vibecoder/recovery.py","./usr/lib/python3/dist-packages/vibecoder/migrations/0009_schema.sql","./usr/lib/python3/dist-packages/vibecoder/migrations/0010_unknown_recovery.sql","./usr/lib/python3/dist-packages/vibecoder/migrations/0011_scheduler_capacity.sql"):
                 self.assertIn(path,contents)
             self.assertNotIn("vibecoder-admin",contents);self.assertNotIn("supervisor.json",contents)
             self.assertNotIn("./run/vibecoder/",contents)

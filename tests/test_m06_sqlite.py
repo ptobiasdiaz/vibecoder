@@ -23,7 +23,7 @@ class SQLiteTests(unittest.TestCase):
 
     def test_initializes_schema_two_and_integrity(self):
         db = SQLiteRepository(self.path)
-        self.assertEqual(db.schema_version, 10)
+        self.assertEqual(db.schema_version, 11)
         self.assertEqual(db.integrity_check(), ["ok"])
         db.close()
         self.assertEqual(classify_database(self.path), DatabaseKind.CURRENT)
@@ -105,4 +105,30 @@ class SQLiteTests(unittest.TestCase):
         columns = {row["name"] for row in db.query_all("PRAGMA table_info(discarded_events)")}
         self.assertNotIn("body", columns)
         db.close()
+
+    def test_migrates_v10_to_v11_without_reclassifying_existing_state(self):
+        db=SQLiteRepository(self.path)
+        db.execute("INSERT INTO recovery_barriers VALUES('barrier','historical unknown','ACTIVE',?,NULL,NULL)",(NOW,))
+        db.close()
+        connection=sqlite3.connect(self.path)
+        try:
+            connection.execute("PRAGMA foreign_keys=OFF")
+            connection.execute("DROP TABLE worker_capacity_reservations")
+            connection.execute("DROP TABLE capacity_waits")
+            connection.execute("ALTER TABLE schema_metadata RENAME TO schema_metadata_v11")
+            connection.execute("""CREATE TABLE schema_metadata (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                schema_version INTEGER NOT NULL CHECK(schema_version=10),
+                product_line TEXT NOT NULL CHECK(product_line='vibecoder-0.0.2'))""")
+            connection.execute("INSERT INTO schema_metadata VALUES(1,10,'vibecoder-0.0.2')")
+            connection.execute("DROP TABLE schema_metadata_v11")
+            connection.commit()
+        finally:connection.close()
+        self.assertEqual(classify_database(self.path),DatabaseKind.MIGRATABLE)
+        migrated=SQLiteRepository(self.path)
+        self.assertEqual(migrated.schema_version,11)
+        self.assertEqual(migrated.query_one("SELECT status FROM recovery_barriers WHERE id='barrier'")["status"],"ACTIVE")
+        self.assertEqual(migrated.integrity_check(),["ok"])
+        self.assertEqual(migrated.query_all("PRAGMA foreign_key_check"),[])
+        migrated.close()
 

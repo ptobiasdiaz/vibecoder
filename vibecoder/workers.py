@@ -137,8 +137,71 @@ class WorkerService:
         if inspector is None:raise OperationError("inspección privilegiada no disponible",details={"category":"PROCESS_INSPECTION_UNAVAILABLE"})
         return inspector(str(worker["id"]),str(worker["unix_user"]))
 
+    def reserve_task_capacity(self, job_id: str, task_id: str) -> dict[str, Any]:
+        """Atomically reserve one neutral worker slot before an effective attempt."""
+        now=utc_now()
+        with self.repository.transaction():
+            existing=self.repository.query_one("SELECT * FROM worker_capacity_reservations WHERE job_id=? AND status='RESERVED'",(job_id,))
+            if existing:return existing
+            task=self.repository.query_one("""SELECT t.id,t.agent_id,i.project_id FROM tasks t
+                JOIN issue_workflows i ON i.id=t.issue_id WHERE t.id=? AND t.status='PENDING'""",(task_id,))
+            if not task:return {"waiting_category":"NOT_ELIGIBLE","reason":"la tarea ya no está pendiente"}
+            if self.repository.query_one("SELECT 1 FROM agent_execution_leases WHERE agent_id=? AND status IN ('RESERVED','ACTIVE','UNKNOWN')",(task["agent_id"],)) or self.repository.query_one("SELECT 1 FROM worker_capacity_reservations WHERE agent_id=? AND status='RESERVED'",(task["agent_id"],)):
+                return {"waiting_category":"AGENT_EXCLUSION","reason":"el agente tiene otra operación reservada o activa"}
+            worker=self.repository.query_one("""SELECT w.id,w.name,w.active_executions,w.concurrency_limit,
+                (SELECT count(*) FROM worker_capacity_reservations r WHERE r.worker_id=w.id AND r.status='RESERVED') reserved
+                FROM workers w WHERE w.status='READY'
+                AND w.active_executions+(SELECT count(*) FROM worker_capacity_reservations r WHERE r.worker_id=w.id AND r.status='RESERVED')<w.concurrency_limit
+                ORDER BY CAST(w.active_executions+(SELECT count(*) FROM worker_capacity_reservations r WHERE r.worker_id=w.id AND r.status='RESERVED') AS REAL)/w.concurrency_limit,
+                    w.name COLLATE NOCASE,w.id LIMIT 1""")
+            if not worker:return {"waiting_category":"WORKER_CAPACITY","reason":"no existe worker compatible y reservable"}
+            rid,token=str(uuid.uuid4()),str(uuid.uuid4())
+            self.repository.execute("INSERT INTO worker_capacity_reservations VALUES(?,?,?,?,?,?,'RESERVED',?,?,?,NULL,NULL,NULL)",
+                (rid,job_id,task_id,task["project_id"],task["agent_id"],worker["id"],token,now,now))
+        return self.repository.query_one("SELECT * FROM worker_capacity_reservations WHERE id=?",(rid,)) or {}
+
+    def release_capacity_reservation(self, reservation_id: str, reason: str) -> None:
+        now=utc_now();self.repository.execute("""UPDATE worker_capacity_reservations
+            SET status='RELEASED',released_at=?,release_reason=?,updated_at=?
+            WHERE id=? AND status='RESERVED'""",(now,reason,now,reservation_id))
+
+    def _activate_capacity_reservation(self, reservation_id: str, *, agent_id: str,
+            operation_type: str, operation_key: str, attempt_id: str | None) -> dict[str, Any]:
+        leases=AgentLeaseService(self.repository);now=utc_now();unavailable=False
+        with self.repository.transaction():
+            reservation=self.repository.query_one("SELECT * FROM worker_capacity_reservations WHERE id=? AND status='RESERVED'",(reservation_id,))
+            if not reservation or reservation["agent_id"]!=agent_id:
+                raise WorkerUnavailableError("la reserva de capacidad ya no es utilizable")
+            worker=self.repository.query_one("SELECT status FROM workers WHERE id=?",(reservation["worker_id"],))
+            if not worker or worker["status"]!="READY":
+                self.repository.execute("""UPDATE worker_capacity_reservations SET status='RELEASED',
+                    released_at=?,release_reason='WORKER_NO_LONGER_READY',updated_at=?
+                    WHERE id=? AND status='RESERVED'""",(now,now,reservation_id))
+                unavailable=True
+            else:
+                lease=leases.acquire(agent_id,operation_type=operation_type,operation_key=operation_key,
+                    attempt_id=attempt_id,capacity_reservation_id=reservation_id)
+                lease=leases.assign(str(lease["id"]),str(lease["lease_token"]),int(lease["generation"]),str(reservation["worker_id"]))
+                changed=self.repository.connection.execute("UPDATE worker_capacity_reservations SET status='CONSUMED',consumed_at=?,updated_at=? WHERE id=? AND status='RESERVED'",(now,now,reservation_id))
+                if changed.rowcount!=1:raise ConflictError("reserva de capacidad obsoleta")
+        if unavailable:raise WorkerUnavailableError("el worker reservado dejó de estar disponible")
+        return lease
+
+    def wake_capacity_waits(self) -> int:
+        now=utc_now();changed=self.repository.connection.execute("""UPDATE scheduled_jobs SET eligible_at=?,updated_at=?
+            WHERE state='PENDING' AND id IN (SELECT job_id FROM capacity_waits WHERE state='WAITING')""",(now,now))
+        return int(changed.rowcount)
+
     def _recover_interrupted(self) -> None:
         now = utc_now()
+        # A reservation whose job never became RUNNING cannot own an active
+        # execution.  Release only that demonstrably pre-dispatch state; a
+        # RUNNING job is left to the scheduler lease recovery, which decides
+        # whether provider effects are uncertain.
+        self.repository.execute("""UPDATE worker_capacity_reservations SET status='RELEASED',
+            released_at=?,release_reason='DAEMON_RESTART_BEFORE_DISPATCH',updated_at=?
+            WHERE status='RESERVED' AND job_id IN
+                (SELECT id FROM scheduled_jobs WHERE state<>'RUNNING')""",(now,now))
         self.repository.execute("UPDATE worker_retirement_steps SET status='UNKNOWN',error_category='DAEMON_RESTART',updated_at=? WHERE status='RUNNING'",(now,))
         self.repository.execute("UPDATE worker_retirements SET state='BLOCKED',last_error_category='DAEMON_RESTART',updated_at=? WHERE state='CLEANING'",(now,))
         for row in self.repository.query_all("SELECT id,worker_id FROM worker_registration_operations WHERE status='RUNNING'"):
@@ -412,7 +475,8 @@ class WorkerService:
                       idempotency_key: str, instructions: str,
                       workspace_id: str | None = None, mode: str = "success",
                       history_context: Mapping[str, Any] | None = None,
-                      execution_policy: str = "worker-default") -> dict[str, Any]:
+                      execution_policy: str = "worker-default",
+                      capacity_reservation_id: str | None = None) -> dict[str, Any]:
         """Common productive path: lease, neutral selection, continuity, fenced execution."""
         existing = self.repository.query_one(
             "SELECT * FROM provider_executions WHERE idempotency_key=?", (idempotency_key,))
@@ -420,21 +484,32 @@ class WorkerService:
             return existing
         context = dict(history_context or {})
         leases = AgentLeaseService(self.repository)
-        lease = leases.acquire(agent_id, operation_type=purpose,
-            operation_key=str(context.get("conversation_key") or idempotency_key),
-            attempt_id=context.get("attempt_id"))
+        if capacity_reservation_id:
+            lease=self._activate_capacity_reservation(capacity_reservation_id,agent_id=agent_id,
+                operation_type=purpose,operation_key=str(context.get("conversation_key") or idempotency_key),
+                attempt_id=context.get("attempt_id"))
+        else:
+            lease = leases.acquire(agent_id, operation_type=purpose,
+                operation_key=str(context.get("conversation_key") or idempotency_key),
+                attempt_id=context.get("attempt_id"))
         token, generation = str(lease["lease_token"]), int(lease["generation"])
         try:
-            last_assignment_error = None
-            for _ in range(max(1, len(self.list()))):
-                worker = self.select().worker
-                try:
-                    lease = leases.assign(str(lease["id"]), token, generation, worker.id)
-                    break
-                except ConflictError as exc:
-                    last_assignment_error = exc
+            if capacity_reservation_id:
+                reserved=self.repository.query_one("SELECT worker_id FROM worker_capacity_reservations WHERE id=? AND status='CONSUMED'",(capacity_reservation_id,))
+                if not reserved:raise WorkerUnavailableError("reserva de capacidad no consumida")
+                worker=self._domain(self.get(str(reserved["worker_id"])))
+                lease=leases.get(str(lease["id"]))
             else:
-                raise last_assignment_error or ConflictError("ningún worker disponible para asignación")
+                last_assignment_error = None
+                for _ in range(max(1, len(self.list()))):
+                    worker = self.select().worker
+                    try:
+                        lease = leases.assign(str(lease["id"]), token, generation, worker.id)
+                        break
+                    except ConflictError as exc:
+                        last_assignment_error = exc
+                else:
+                    raise last_assignment_error or ConflictError("ningún worker disponible para asignación")
         except ConflictError as exc:
             leases.finish(str(lease["id"]), token, generation, outcome="FAILED",
                           reason="WORKER_SELECTION_FAILED")
@@ -548,6 +623,7 @@ class WorkerService:
                         provenance={"execution_id": execution["id"], "mode": decision["mode"]})
             leases.finish(str(lease["id"]), token, generation, outcome=outcome,
                           reason=f"PROVIDER_{outcome}")
+            self.wake_capacity_waits()
             self.progress_retirement(worker.id) if self.repository.query_one("SELECT 1 FROM worker_retirements WHERE worker_id=? AND state<>'COMPLETED'",(worker.id,)) else None
             return execution
         except Exception:
@@ -559,6 +635,7 @@ class WorkerService:
                 leases.finish(str(lease["id"]), token, generation,
                     outcome="UNKNOWN" if ambiguous else "FAILED",
                     reason="HYBRID_EXECUTION_EXCEPTION")
+                if not ambiguous:self.wake_capacity_waits()
             if 'worker' in locals() and self.repository.query_one("SELECT 1 FROM worker_retirements WHERE worker_id=? AND state<>'COMPLETED'",(worker.id,)):
                 self.progress_retirement(worker.id)
             raise
@@ -849,6 +926,7 @@ class WorkerService:
             self.repository.execute("DELETE FROM worker_capabilities WHERE worker_id=?", (worker_id,))
             for capability in capabilities:
                 self.repository.execute("INSERT INTO worker_capabilities VALUES(?,?,?)", (worker_id, capability.value, now))
+        if status is WorkerStatus.READY:self.wake_capacity_waits()
 
     def _transition(self, worker_id: str, requested: WorkerStatus) -> None:
         row = self.repository.query_one("SELECT status FROM workers WHERE id=?", (worker_id,))

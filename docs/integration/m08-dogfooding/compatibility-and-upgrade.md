@@ -2,16 +2,17 @@
 
 ## Estado y migración
 
-Desde M08.1 el runtime acepta schema v10/product line `vibecoder-0.0.2` y migra
-transaccionalmente v9 como único origen soportado. M08 preserva instalaciones
-0.0.2, a diferencia del corte M06→M07.
+Desde M08.2 el runtime utiliza schema v11/product line `vibecoder-0.0.2` y migra
+transaccionalmente v9→v10→v11 o v10→v11. M08 preserva instalaciones 0.0.2, a
+diferencia del corte M06→M07.
 
-M08.1 añadió schema v10 aditivo para resoluciones y auditoría; M08.5 puede
-requerir otra migración para incidentes/outbox. El migrador actual:
+M08.1 añadió schema v10 para resoluciones y auditoría; M08.2 añade v11 para
+esperas y reservas de capacidad. M08.5 puede requerir otra migración para la
+outbox. El migrador actual:
 
-- clasifique v9 como origen soportado;
-- aplica el script v9→v10 en una transacción inmediata;
-- publica metadata v10 únicamente al confirmar la transacción completa;
+- clasifica v9 y v10 como orígenes soportados;
+- aplica cada script versionado en una transacción inmediata;
+- publica metadata v11 únicamente al confirmar la cadena completa;
 - preserva UUID, historia, numeración, estados, UNKNOWN, ledger y barreras;
 - no interprete la migración como reconciliación.
 

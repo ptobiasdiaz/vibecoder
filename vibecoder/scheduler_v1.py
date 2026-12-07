@@ -14,6 +14,8 @@ from .sqlite import SQLiteRepository
 
 class PersistentScheduler:
     SAFE_RETRY_KINDS = frozenset({"POLL_PROJECT", "GENERATE_PLAN", "PUBLISH_PLAN", "PUBLISH_CONVERSATION", "POLL_PULL_REQUESTS"})
+    CAPACITY_BACKOFF_BASE_SECONDS = 5
+    CAPACITY_BACKOFF_MAX_SECONDS = 300
 
     def __init__(self, repository: SQLiteRepository, workflows: Any, *, runner_id: str | None = None,
                  lease_seconds: int = 120):
@@ -54,8 +56,19 @@ class PersistentScheduler:
                 suffix="interpret" if row["kind"]=="INTERPRET_MESSAGE" else "specialist"
                 execution=self.repository.query_one("SELECT outcome FROM provider_executions WHERE idempotency_key LIKE ? ORDER BY created_at DESC LIMIT 1",(f"conversation:{row['source_id']}:{suffix}:attempt:%",))
                 conversation_safe=not execution or execution.get("outcome") not in {None,"UNKNOWN"}
-            state="FAILED" if pre_effect else "PENDING" if row["kind"] in self.SAFE_RETRY_KINDS or conversation_safe else "UNKNOWN"
+            # A reservation with no attempt is demonstrably pre-dispatch and
+            # may be scheduled again.  Once workspace preparation created an
+            # effective attempt, preserve the established functional-failure
+            # classification; recover() closes that history below.
+            reserved_pre_dispatch = row["kind"]=="EXECUTE_TASK" and bool(
+                self.repository.query_one("""SELECT 1 FROM worker_capacity_reservations r
+                    WHERE r.job_id=? AND r.status='RESERVED'
+                    AND NOT EXISTS(SELECT 1 FROM workflow_attempts a
+                        WHERE a.operation_kind='TASK' AND a.operation_id=?)""",
+                    (row["id"],row["source_id"])))
+            state="FAILED" if pre_effect else "PENDING" if reserved_pre_dispatch or row["kind"] in self.SAFE_RETRY_KINDS or conversation_safe else "UNKNOWN"
             self.repository.execute("UPDATE scheduled_jobs SET state=?,updated_at=? WHERE id=?",(state,now,row["id"]))
+            self._release_capacity_reservation(str(row["id"]),"JOB_LEASE_EXPIRED")
             self.repository.execute("DELETE FROM job_leases WHERE job_id=?",(row["id"],))
             if state=="UNKNOWN":
                 if row["kind"] in {"INTERPRET_MESSAGE","RESPOND_DELEGATION"}:self.repository.execute("UPDATE conversation_requests SET state='UNKNOWN',error_category='DAEMON_RESTART',updated_at=? WHERE id=?",(now,row["source_id"]))
@@ -80,6 +93,8 @@ class PersistentScheduler:
             eligible=(datetime.now(timezone.utc)+timedelta(seconds=5)).isoformat()
             self.repository.execute("UPDATE scheduled_jobs SET state='PENDING',eligible_at=?,updated_at=? WHERE id=?",
                                     (eligible,utc_now(),job["id"]))
+            self._record_capacity_wait(job,"AGENT_EXCLUSION","el agente conserva otra operación",eligible)
+            self._release_capacity_reservation(str(job["id"]),"AGENT_BUSY")
             return {"job_id":job["id"],"state":"PENDING","error":type(exc).__name__,
                     "next_retry_at":eligible}
         except RetryDeferred as exc:
@@ -89,6 +104,7 @@ class PersistentScheduler:
             self.repository.execute("DELETE FROM job_leases WHERE job_id=?",(job["id"],))
             self.repository.execute("UPDATE scheduled_jobs SET state='PENDING',eligible_at=?,updated_at=? WHERE id=?",
                                     (exc.next_retry_at,utc_now(),job["id"]))
+            self._release_capacity_reservation(str(job["id"]),exc.code)
             return {"job_id":job["id"],"state":"PENDING","error":exc.code,
                     "next_retry_at":exc.next_retry_at}
         except Exception as exc:
@@ -114,6 +130,7 @@ class PersistentScheduler:
     def status(self) -> dict[str, Any]:
         counts={str(x["state"]):int(x["n"]) for x in self.repository.query_all("SELECT state,count(*) n FROM scheduled_jobs GROUP BY state")}
         return {"runner_id":self.runner_id,"jobs":counts,"leases":int(self.repository.query_one("SELECT count(*) n FROM job_leases")["n"]),
+                "capacity_waits":int(self.repository.query_one("SELECT count(*) n FROM capacity_waits WHERE state='WAITING'")["n"]),
                 "unknown_external_operations":int(self.repository.query_one("SELECT count(*) n FROM external_operations WHERE status='UNKNOWN'")["n"])}
 
     def reconcile(self, actor: str) -> dict[str, int]:
@@ -130,16 +147,70 @@ class PersistentScheduler:
     def _claim(self):
         now=utc_now(); expires=(datetime.now(timezone.utc)+timedelta(seconds=self.lease_seconds)).isoformat(); token=str(uuid.uuid4())
         with self.repository.transaction():
-            row=self.repository.query_one("""SELECT j.* FROM scheduled_jobs j
+            rows=self.repository.query_all("""SELECT j.* FROM scheduled_jobs j
                 WHERE j.state='PENDING' AND j.eligible_at<=?
                 AND (j.kind<>'POLL_PROJECT' OR NOT EXISTS(
                     SELECT 1 FROM scheduled_jobs active WHERE active.kind='POLL_PROJECT'
                     AND active.source_id=j.source_id AND active.state='RUNNING'))
-                ORDER BY j.priority DESC,j.created_at,j.id LIMIT 1""",(now,))
-            if not row:return None
-            self.repository.execute("UPDATE scheduled_jobs SET state='RUNNING',attempts=attempts+1,updated_at=? WHERE id=?",(now,row["id"]))
-            self.repository.execute("INSERT INTO job_leases VALUES(?,?,?,?,?,?)",(row["id"],self.runner_id,token,now,now,expires))
-        return {**row,"lease_token":token}
+                ORDER BY j.priority DESC,j.created_at,j.id LIMIT 100""",(now,))
+            for row in rows:
+                reservation=None
+                if row["kind"]=="EXECUTE_TASK":
+                    workers=getattr(self.workflows,"workers",None)
+                    if workers is not None and hasattr(workers,"reserve_task_capacity"):
+                        reservation=workers.reserve_task_capacity(str(row["id"]),str(row["source_id"]))
+                        if reservation.get("waiting_category"):
+                            if reservation["waiting_category"]=="NOT_ELIGIBLE":
+                                self.repository.execute("UPDATE scheduled_jobs SET state='CANCELLED',updated_at=? WHERE id=?",(now,row["id"]))
+                                self._cancel_capacity_wait(str(row["id"]),now)
+                                continue
+                            eligible=self._capacity_retry_at(row,now)
+                            self.repository.execute("UPDATE scheduled_jobs SET eligible_at=?,updated_at=? WHERE id=?",(eligible,now,row["id"]))
+                            self._record_capacity_wait(row,str(reservation["waiting_category"]),str(reservation["reason"]),eligible,observed_at=now)
+                            continue
+                        self._recover_capacity_wait(str(row["id"]),now)
+                changed=self.repository.connection.execute("UPDATE scheduled_jobs SET state='RUNNING',attempts=attempts+1,updated_at=? WHERE id=? AND state='PENDING'",(now,row["id"]))
+                if changed.rowcount!=1:
+                    if reservation and reservation.get("id"):workers.release_capacity_reservation(str(reservation["id"]),"JOB_CLAIM_LOST")
+                    continue
+                self.repository.execute("INSERT INTO job_leases VALUES(?,?,?,?,?,?)",(row["id"],self.runner_id,token,now,now,expires))
+                return {**row,"lease_token":token,"capacity_reservation_id":reservation.get("id") if reservation else None}
+        return None
+
+    def _capacity_retry_at(self, job: dict[str,Any], now: str) -> str:
+        wait=self.repository.query_one("SELECT reevaluation_count FROM capacity_waits WHERE job_id=? AND state='WAITING'",(job["id"],))
+        count=int((wait or {}).get("reevaluation_count",0))+1
+        seconds=min(self.CAPACITY_BACKOFF_MAX_SECONDS,self.CAPACITY_BACKOFF_BASE_SECONDS*(2**min(count-1,6)))
+        return (datetime.fromisoformat(now)+timedelta(seconds=seconds)).isoformat()
+
+    def _record_capacity_wait(self,job: dict[str,Any],category: str,reason: str,next_check: str,*,observed_at: str|None=None) -> None:
+        now=observed_at or utc_now()
+        changed=self.repository.connection.execute("""UPDATE capacity_waits SET category=?,reason=?,
+            last_checked_at=?,next_check_at=?,reevaluation_count=reevaluation_count+1,updated_at=?
+            WHERE job_id=? AND state='WAITING'""",(category,reason,now,next_check,now,job["id"]))
+        if changed.rowcount:return
+        self.repository.execute("""INSERT INTO capacity_waits
+            (id,job_id,project_id,source_type,source_id,category,reason,required_capabilities_json,state,
+             first_detected_at,last_checked_at,next_check_at,reevaluation_count,recovered_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,'[]','WAITING',?,?,?,1,NULL,?)
+            """,
+            (str(uuid.uuid4()),job["id"],job.get("project_id"),job["source_type"],job["source_id"],category,reason,now,now,next_check,now))
+
+    def _recover_capacity_wait(self,job_id: str,now: str) -> None:
+        self.repository.execute("UPDATE capacity_waits SET state='RECOVERED',recovered_at=?,updated_at=? WHERE job_id=? AND state='WAITING'",(now,now,job_id))
+
+    def _cancel_capacity_wait(self,job_id: str,now: str) -> None:
+        self.repository.execute("UPDATE capacity_waits SET state='CANCELLED',updated_at=? WHERE job_id=? AND state='WAITING'",(now,job_id))
+
+    def _release_capacity_reservation(self,job_id: str,reason: str) -> None:
+        workers=getattr(self.workflows,"workers",None)
+        row=self.repository.query_one("SELECT id FROM worker_capacity_reservations WHERE job_id=? AND status='RESERVED'",(job_id,))
+        if row and workers is not None and hasattr(workers,"release_capacity_reservation"):
+            workers.release_capacity_reservation(str(row["id"]),reason)
+        elif row:
+            now=utc_now();self.repository.execute("""UPDATE worker_capacity_reservations SET status='RELEASED',
+                released_at=?,release_reason=?,updated_at=? WHERE id=? AND status='RESERVED'""",
+                (now,reason,now,row["id"]))
 
     def _start_lease_heartbeat(self, job: dict[str, Any]) -> tuple[Event, Thread]:
         """Keep a claimed job live while dispatch performs blocking I/O.
@@ -176,7 +247,10 @@ class PersistentScheduler:
         if job["kind"]=="POLL_PROJECT":return self.workflows.poll(str(job["project_id"]))
         if job["kind"]=="GENERATE_PLAN":return self.workflows.generate_plan(str(job["source_id"]))
         if job["kind"]=="PUBLISH_PLAN":return self.workflows.publish_plan(str(job["source_id"]))
-        if job["kind"]=="EXECUTE_TASK":return self.workflows.execute_task(str(job["source_id"]))
+        if job["kind"]=="EXECUTE_TASK":
+            if job.get("capacity_reservation_id"):
+                return self.workflows.execute_task(str(job["source_id"]),capacity_reservation_id=job["capacity_reservation_id"])
+            return self.workflows.execute_task(str(job["source_id"]))
         if job["kind"]=="APPLY_CORRECTION":return self.workflows.apply_correction(str(job["source_id"]))
         if job["kind"]=="INTERPRET_MESSAGE":return self.workflows.interpret_message(str(job["source_id"]))
         if job["kind"]=="RESPOND_DELEGATION":return self.workflows.respond_delegation(str(job["source_id"]))
@@ -184,7 +258,7 @@ class PersistentScheduler:
         raise ValueError(f"tipo de job no soportado: {job['kind']}")
 
     def _finish(self,job,state,error):
-        now=utc_now();self.repository.execute("DELETE FROM job_leases WHERE job_id=?",(job["id"],));self.repository.execute("UPDATE scheduled_jobs SET state=?,updated_at=? WHERE id=?",(state,now,job["id"]))
+        now=utc_now();self._release_capacity_reservation(str(job["id"]),f"JOB_{state}");self.repository.execute("DELETE FROM job_leases WHERE job_id=?",(job["id"],));self.repository.execute("UPDATE scheduled_jobs SET state=?,updated_at=? WHERE id=?",(state,now,job["id"]))
         if state=="FAILED":self.repository.execute("INSERT INTO audit_events VALUES(?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),"scheduler","job.failed","scheduled_job",job["id"],"FAILED",f'{{"error":"{error}"}}',now))
 
     def _blocked(self):

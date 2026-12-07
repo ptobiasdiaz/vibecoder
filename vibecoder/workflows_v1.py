@@ -480,7 +480,7 @@ class WorkflowService:
         else: self.repository.execute("INSERT INTO workflow_publications VALUES(?,?,?,?,?,?,?)", (str(uuid.uuid4()),plan_id,operation,comment_id,"SUCCEEDED",now,now))
         return self.repository.query_one("SELECT * FROM workflow_publications WHERE plan_revision_id=?", (plan_id,)) or {}
 
-    def execute_task(self, task_id: str) -> dict[str, Any]:
+    def execute_task(self, task_id: str, *, capacity_reservation_id: str | None = None) -> dict[str, Any]:
         task=self.repository.query_one("""SELECT t.*,p.revision plan_revision,p.canonical_hash plan_digest,
             i.project_id,i.issue_number,pr.base_branch,pr.remote_sha,r.canonical_name,
             pc.plan_id,c.sequence plan_number,a.identifier agent_identifier
@@ -556,7 +556,8 @@ class WorkflowService:
                 idempotency_key=f"task:{task_id}:attempt:{attempt['attempt_number']}",instructions=prompt,workspace_id=workspace_id,
                 history_context={"conversation_key":f"task:{task_id}","operation_type":"TASK",
                     "issue_number":int(task["issue_number"]),"plan_revision_id":str(task["plan_revision_id"]),
-                    "task_id":task_id,"attempt_id":str(attempt["id"])})
+                    "task_id":task_id,"attempt_id":str(attempt["id"])},
+                capacity_reservation_id=capacity_reservation_id)
         except WorkerUnavailableError as exc:
             # Selection failed before a provider execution or remote effect
             # existed. Close this immutable attempt and return the logical task

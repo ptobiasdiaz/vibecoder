@@ -75,7 +75,8 @@ class AgentLeaseService:
         self.agents = AgentService(repository)
 
     def acquire(self, agent_id: str, *, operation_type: str, operation_key: str,
-                attempt_id: str | None = None, ttl_seconds: int = 900) -> dict[str, Any]:
+                attempt_id: str | None = None, ttl_seconds: int = 900,
+                capacity_reservation_id: str | None = None) -> dict[str, Any]:
         if not operation_type or not operation_key:
             raise ValidationError("la operación del lease es obligatoria")
         if not 30 <= ttl_seconds <= 86_400:
@@ -93,6 +94,10 @@ class AgentLeaseService:
                 if unresolved["status"] in {"RESERVED", "ACTIVE"}:
                     raise AgentBusyError(f"el agente ya posee un lease {unresolved['status']}")
                 raise ConflictError("el agente posee un lease UNKNOWN pendiente de reconciliación")
+            reserved = self.repository.query_one(
+                "SELECT id FROM worker_capacity_reservations WHERE agent_id=? AND status='RESERVED'",(agent_id,))
+            if reserved and reserved["id"] != capacity_reservation_id:
+                raise AgentBusyError("el agente posee una reserva de capacidad")
             # UNKNOWN provider effects remain a barrier even if an old lease
             # was accidentally marked released by an earlier recovery path.
             ambiguous = self.repository.query_one("""SELECT e.id FROM provider_executions e

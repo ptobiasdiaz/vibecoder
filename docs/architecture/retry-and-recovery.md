@@ -17,6 +17,19 @@ Git y fechas propias. Los registros terminales nunca se sobrescriben.
 
 Las esperas sobreviven a reinicios mediante `eligible_at` y `next_retry_at`.
 
+## Espera de capacidad (M08.2)
+
+La falta de un worker compatible y reservable no es un intento ni un fallo.
+El job queda `PENDING` con un episodio persistente `capacity_waits`; el backoff
+crece 5, 10, 20, 40, 80, 160 y hasta un máximo de 300 segundos. La aparición o
+liberación de capacidad adelanta la reevaluación. Sólo después de reservar
+transaccionalmente worker y agente se crea un intento efectivo.
+
+Una carrera posterior a la reserva conserva el intento y usa la clasificación
+pre-proveedor. La falta de heartbeat o la expiración de un lease nunca prueban
+por sí solas que una ejecución terminó; si pudo comenzar el proveedor se
+mantienen UNKNOWN, barrera y fencing.
+
 ```bash
 vibecoder attempt list --json
 vibecoder plan retry propietario/proyecto 16

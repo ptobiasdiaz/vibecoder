@@ -52,6 +52,20 @@ class PluginWorkerTests(unittest.TestCase):
             ("p", "p", "r", "main", "a" * 40, "ENABLED", NOW, NOW))
         return AgentService(self.db).create_main("p", actor="test", correlation_id="worker-fixture")
 
+    def seed_task(self, agent, *, task_id="task", number=1):
+        self.db.execute("INSERT OR IGNORE INTO issue_workflows VALUES('issue','p',1,1,'APPROVED',?,?)",(NOW,NOW))
+        self.db.execute("INSERT OR IGNORE INTO plan_revisions VALUES('plan','issue',1,'APPROVED','digest','{}',2,'catalog','{}',?)",(NOW,))
+        self.db.execute("INSERT OR IGNORE INTO issue_task_counters VALUES('issue',?,?)",(number,NOW))
+        self.db.execute("UPDATE issue_task_counters SET last_number=max(last_number,?) WHERE issue_id='issue'",(number,))
+        self.db.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (task_id,"plan","issue",f"t{number}",number,f"issue1-t{number}",f"Task {number}",
+             f"vibecoder/issue1-p1-t{number}",f"issue1-t{number}: Task {number}",agent.id,agent.current_revision,
+             "Implement",'[]',"PENDING",NOW,NOW))
+        job=f"job-{task_id}"
+        self.db.execute("INSERT INTO scheduled_jobs VALUES(?,?,?,?,?,'PENDING',20,?,0,?,?,?)",
+            (job,"p","EXECUTE_TASK","task",task_id,NOW,job,NOW,NOW))
+        return job
+
     def test_agent_execution_binds_registered_project_workspace_when_omitted(self):
         worker = self.add(); agent = self.seed_project_agent()
         workspace = self.root / "project-workspace"; workspace.mkdir()
@@ -135,6 +149,24 @@ class PluginWorkerTests(unittest.TestCase):
         self.workers.disable(first["id"], "test")
         self.assertEqual(self.workers.select(
             required_capabilities=frozenset({PluginCapability.STRUCTURED_OUTPUT})).worker.id, second["id"])
+
+    def test_capacity_reservation_is_atomic_and_enforces_agent_exclusion(self):
+        worker=self.add();agent=self.seed_project_agent();first_job=self.seed_task(agent,task_id="first",number=1)
+        first=self.workers.reserve_task_capacity(first_job,"first")
+        self.assertEqual(first["worker_id"],worker["id"])
+        second_job=self.seed_task(agent,task_id="second",number=2)
+        blocked=self.workers.reserve_task_capacity(second_job,"second")
+        self.assertEqual(blocked["waiting_category"],"AGENT_EXCLUSION")
+        self.workers.release_capacity_reservation(first["id"],"TEST_RELEASE")
+        second=self.workers.reserve_task_capacity(second_job,"second")
+        self.assertEqual(second["worker_id"],worker["id"])
+        self.assertEqual(self.db.query_one("SELECT count(*) n FROM workflow_attempts")["n"],0)
+        self.workers.disable(worker["id"],"test")
+        with self.assertRaises(WorkerUnavailableError):
+            self.workers.execute_agent(agent_id=agent.id,project_id="p",purpose="TASK",
+                idempotency_key="capacity-race",instructions="x",capacity_reservation_id=second["id"])
+        released=self.db.query_one("SELECT status,release_reason FROM worker_capacity_reservations WHERE id=?",(second["id"],))
+        self.assertEqual(released,{"status":"RELEASED","release_reason":"WORKER_NO_LONGER_READY"})
 
     def test_sessions_execution_idempotency_unknown_reconciliation_and_cancel(self):
         worker = self.add(); agent = self.seed_project_agent()

@@ -5,6 +5,7 @@ import unittest
 import subprocess
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -70,6 +71,33 @@ class Workers:
 class UnavailableWorkers(Workers):
     def execute_agent(self, **kwargs):
         raise WorkerUnavailableError("ningún worker disponible para asignación")
+
+class CapacityAwareWorkers(Workers):
+    """Small scheduler fixture implementing the persistent reservation port."""
+    def __init__(self, repo):
+        super().__init__(repo);self.capacity=False
+    def reserve_task_capacity(self, job_id, task_id):
+        existing=self.repo.query_one("SELECT * FROM worker_capacity_reservations WHERE job_id=? AND status='RESERVED'",(job_id,))
+        if existing:return existing
+        task=self.repo.query_one("""SELECT t.agent_id,i.project_id FROM tasks t
+            JOIN issue_workflows i ON i.id=t.issue_id WHERE t.id=? AND t.status='PENDING'""",(task_id,))
+        if not task:return {"waiting_category":"NOT_ELIGIBLE","reason":"la tarea ya no está pendiente"}
+        if not self.capacity:
+            return {"waiting_category":"WORKER_CAPACITY","reason":"no existe worker compatible y reservable"}
+        now="2026-01-01T00:00:00+00:00";rid=str(uuid.uuid4())
+        self.repo.execute("INSERT OR IGNORE INTO plugins VALUES('fake','1.0','test','{}',?)",(now,))
+        self.repo.execute("INSERT OR IGNORE INTO workers VALUES('worker','fake-1','fake','1.0','READY','{}','/tmp/fake-worker',1,0,NULL,NULL,?,?)",(now,now))
+        self.repo.execute("INSERT INTO worker_capacity_reservations VALUES(?,?,?,?,?,?,'RESERVED',?,?,?,NULL,NULL,NULL)",
+            (rid,job_id,task_id,task["project_id"],task["agent_id"],"worker",str(uuid.uuid4()),now,now))
+        return self.repo.query_one("SELECT * FROM worker_capacity_reservations WHERE id=?",(rid,))
+    def release_capacity_reservation(self,reservation_id,reason):
+        self.repo.execute("UPDATE worker_capacity_reservations SET status='RELEASED',released_at=?,release_reason=?,updated_at=? WHERE id=? AND status='RESERVED'",
+            ("2026-01-01T00:00:00+00:00",reason,"2026-01-01T00:00:00+00:00",reservation_id))
+    def execute_agent(self,**kwargs):
+        reservation=kwargs.pop("capacity_reservation_id",None)
+        if reservation:self.repo.execute("UPDATE worker_capacity_reservations SET status='CONSUMED',consumed_at=?,updated_at=? WHERE id=?",
+            ("2026-01-01T00:00:00+00:00","2026-01-01T00:00:00+00:00",reservation))
+        return super().execute_agent(**kwargs)
 
 class OfflineWorkflow(WorkflowService):
     def _push(self,path,branch,token): return None
@@ -319,6 +347,65 @@ class M06WorkflowTests(unittest.TestCase):
         attempts=self.repo.query_all("SELECT attempt_number,status FROM workflow_attempts WHERE operation_id=? ORDER BY attempt_number",(task["id"],))
         self.assertEqual(attempts,[{"attempt_number":1,"status":"FAILED"},{"attempt_number":2,"status":"SUCCEEDED"}])
 
+    def test_capacity_wait_survives_24_hours_without_execution_record_growth(self):
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows")
+        plan=self.service.generate_plan(issue["id"]);self.service.approve_plan(issue["id"],plan["canonical_hash"],7,"approval")
+        task=self.repo.query_one("SELECT id FROM tasks");job=self.repo.query_one(
+            "SELECT id FROM scheduled_jobs WHERE kind='EXECUTE_TASK' AND source_id=?",(task["id"],))
+        self.repo.execute("UPDATE scheduled_jobs SET state='COMPLETED' WHERE id<>?",(job["id"],))
+        workers=CapacityAwareWorkers(self.repo);self.service.workers=workers
+        scheduler=PersistentScheduler(self.repo,self.service)
+        baselines={table:self.repo.query_one(f"SELECT count(*) n FROM {table}")["n"]
+            for table in ("workflow_attempts","task_runs","provider_sessions","agent_execution_leases")}
+        # 294 bounded reevaluations cover slightly more than 24 hours after
+        # the exponential ramp reaches its five-minute ceiling.
+        for _ in range(294):
+            self.repo.execute("UPDATE scheduled_jobs SET eligible_at='2000-01-01T00:00:00+00:00' WHERE id=?",(job["id"],))
+            self.assertIsNone(scheduler._claim())
+        self.assertEqual(self.repo.query_one("SELECT attempts FROM scheduled_jobs WHERE id=?",(job["id"],))["attempts"],0)
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM capacity_waits")["n"],1)
+        self.assertEqual(self.repo.query_one("SELECT reevaluation_count FROM capacity_waits")["reevaluation_count"],294)
+        for table,count in baselines.items():
+            self.assertEqual(self.repo.query_one(f"SELECT count(*) n FROM {table}")["n"],count)
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM workspaces WHERE purpose='TASK'")["n"],0)
+
+        base=Path(self.temp.name)/"state"/"workspaces"/"capacity-project";base.mkdir(parents=True)
+        subprocess.run(("git","init","-b","main",str(base)),check=True,stdout=subprocess.DEVNULL)
+        (base/"README.md").write_text("demo\n");subprocess.run(("git","-C",str(base),"add","README.md"),check=True)
+        subprocess.run(("git","-C",str(base),"-c","user.name=test","-c","user.email=test@example.invalid","commit","-m","initial"),check=True,stdout=subprocess.DEVNULL)
+        sha=subprocess.check_output(("git","-C",str(base),"rev-parse","HEAD"),text=True).strip()
+        self.repo.execute("UPDATE projects SET remote_sha=? WHERE id='project'",(sha,))
+        self.repo.execute("INSERT INTO workspaces VALUES('capacity-base','project','PROJECT',?,'main',?,'READY',?,?)",
+            (str(base),sha,"2026-01-01T00:00:00+00:00","2026-01-01T00:00:00+00:00"))
+        workers.capacity=True
+        self.repo.execute("UPDATE scheduled_jobs SET eligible_at='2000-01-01T00:00:00+00:00' WHERE id=?",(job["id"],))
+        result=scheduler.cycle()
+        self.assertEqual(result["state"],"COMPLETED")
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM workflow_attempts WHERE operation_kind='TASK'")["n"],1)
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM task_runs WHERE task_id=?",(task["id"],))["n"],1)
+        self.assertEqual(self.repo.query_one("SELECT state FROM capacity_waits")["state"],"RECOVERED")
+
+    def test_capacity_wait_does_not_block_other_jobs_and_cancel_prevents_attempt(self):
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows")
+        plan=self.service.generate_plan(issue["id"]);self.service.approve_plan(issue["id"],plan["canonical_hash"],7,"approval")
+        task=self.repo.query_one("SELECT id FROM tasks");job=self.repo.query_one(
+            "SELECT id FROM scheduled_jobs WHERE kind='EXECUTE_TASK' AND source_id=?",(task["id"],))
+        self.repo.execute("UPDATE scheduled_jobs SET state='COMPLETED' WHERE id<>?",(job["id"],))
+        self.repo.execute("INSERT INTO scheduled_jobs VALUES('independent-poll','project','POLL_PROJECT','project','project','PENDING',0,'2000-01-01T00:00:00+00:00',0,'independent-poll',?,?)",
+            ("2026-01-01T00:00:00+00:00","2026-01-01T00:00:00+00:00"))
+        workers=CapacityAwareWorkers(self.repo);self.service.workers=workers
+        scheduler=PersistentScheduler(self.repo,self.service)
+        claimed=scheduler._claim()
+        self.assertEqual(claimed["id"],"independent-poll")
+        scheduler._finish(claimed,"COMPLETED",None)
+        self.repo.execute("UPDATE tasks SET status='CANCELLED' WHERE id=?",(task["id"],))
+        self.repo.execute("UPDATE scheduled_jobs SET eligible_at='2000-01-01T00:00:00+00:00' WHERE id=?",(job["id"],))
+        self.assertEqual(workers.reserve_task_capacity(job["id"],task["id"])["waiting_category"],"NOT_ELIGIBLE")
+        self.assertIsNone(scheduler._claim())
+        self.assertEqual(self.repo.query_one("SELECT state FROM scheduled_jobs WHERE id=?",(job["id"],))["state"],"CANCELLED")
+        self.assertEqual(self.repo.query_one("SELECT state FROM capacity_waits WHERE job_id=?",(job["id"],))["state"],"CANCELLED")
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM workflow_attempts WHERE operation_kind='TASK'")["n"],0)
+
     def test_scheduler_cycle_recovers_poll_lease_that_expires_after_startup(self):
         now="2000-01-01T00:00:00+00:00"
         self.repo.execute("INSERT INTO scheduled_jobs VALUES('expired-poll','project','POLL_PROJECT','project','project','RUNNING',0,?,1,'expired-poll',?,?)",(now,now,now))
@@ -393,7 +480,7 @@ class M06WorkflowTests(unittest.TestCase):
     def test_backup_verify_requires_pause(self):
         now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
         service=MaintenanceService(self.repo,Path(self.temp.name)/"state");created=service.create_backup("test");verified=service.verify(created["id"])
-        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],10)
+        self.assertTrue(verified["valid"]);self.assertEqual(verified["schema_version"],11)
         self.repo.execute("INSERT INTO audit_events VALUES('after','test','test','test',NULL,'SUCCEEDED','{}',?)",(now,))
         restored=service.restore(created["id"],"test");self.assertTrue(restored["recovery_barrier"])
         self.assertIsNone(self.repo.query_one("SELECT 1 FROM audit_events WHERE id='after'"))

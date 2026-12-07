@@ -75,6 +75,14 @@ class IncidentNotificationTests(unittest.TestCase):
         self.repo.execute("DELETE FROM recovery_barriers");self.repo.execute("UPDATE notification_outbox SET state='PENDING',remote_comment_id=NULL WHERE id=(SELECT id FROM notification_outbox)")
         self.repo.execute("INSERT INTO scheduled_jobs VALUES('restore-job','project','PUBLISH_NOTIFICATION','notification',(SELECT id FROM notification_outbox),'PENDING',5,?,0,'restore-notification',?,?)",(NOW,NOW,NOW));self.repo.execute("INSERT INTO recovery_barriers VALUES('restore-barrier','restauración backup requiere reconciliación','ACTIVE',?,NULL,NULL)",(NOW,));self.assertIsNone(scheduler.cycle())
 
+    def test_notification_backlog_does_not_displace_higher_priority_work(self):
+        self.capacity_wait();self.incidents.observe("2026-01-01T00:15:00+00:00");notification=self.repo.query_one("SELECT id FROM notification_outbox")["id"]
+        for number in range(25):
+            self.repo.execute("INSERT INTO scheduled_jobs VALUES(?,?,?,?,?,'PENDING',5,?,0,?,?,?)",(f"notice-{number}","project","PUBLISH_NOTIFICATION","notification",notification,NOW,f"notice-backlog-{number}",NOW,NOW))
+        self.repo.execute("INSERT INTO scheduled_jobs VALUES('urgent-reconcile','project','RECONCILE','project','project','PENDING',20,?,0,'urgent-reconcile',?,?)",(NOW,NOW,NOW))
+        scheduler=PersistentScheduler(self.repo,self.workflow,incidents=self.incidents);claimed=scheduler._claim()
+        self.assertNotEqual(claimed["kind"],"PUBLISH_NOTIFICATION");self.assertGreater(int(claimed["priority"]),5)
+
     def test_official_backup_preserves_incident_outbox_and_payload_hash(self):
         import sqlite3
         self.capacity_wait();self.incidents.observe("2026-01-01T00:15:00+00:00");expected=self.repo.query_one("SELECT id,payload_hash,state FROM notification_outbox");self.repo.execute("INSERT INTO operational_pauses VALUES('pause','GLOBAL',NULL,'ALL','backup','test',?,NULL)",(NOW,));backup=MaintenanceService(self.repo,self.root).create_backup("test");copy=sqlite3.connect(Path(backup["path"])/"vibecoder.db");copy.row_factory=sqlite3.Row

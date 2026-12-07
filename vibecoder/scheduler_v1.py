@@ -17,6 +17,7 @@ class PersistentScheduler:
     SAFE_RETRY_KINDS = frozenset({"POLL_PROJECT", "GENERATE_PLAN", "PUBLISH_PLAN", "PUBLISH_CONVERSATION", "POLL_PULL_REQUESTS"})
     CAPACITY_BACKOFF_BASE_SECONDS = 5
     CAPACITY_BACKOFF_MAX_SECONDS = 300
+    NOTIFICATION_BURST_LIMIT = 8
 
     def __init__(self, repository: SQLiteRepository, workflows: Any, *, runner_id: str | None = None,
                  lease_seconds: int = 120, incidents: Any = None, clock: Clock | None = None):
@@ -167,6 +168,17 @@ class PersistentScheduler:
                     SELECT 1 FROM scheduled_jobs active WHERE active.kind='POLL_PROJECT'
                     AND active.source_id=j.source_id AND active.state='RUNNING'))
                 ORDER BY j.priority DESC,j.created_at,j.id LIMIT 100""",(now,1 if notifications_only else 0))
+            # Notifications normally yield to every higher-priority job.  A
+            # sustained stream must nevertheless not starve polling or any
+            # other lower-priority daemon work.  The completed-job history is
+            # the durable burst counter, so a restart cannot reset fairness.
+            if not notifications_only and any(row["kind"]!="PUBLISH_NOTIFICATION" for row in rows):
+                recent=self.repository.query_all("""SELECT kind FROM scheduled_jobs
+                    WHERE state='COMPLETED' ORDER BY updated_at DESC,id DESC LIMIT ?""",
+                    (self.NOTIFICATION_BURST_LIMIT,))
+                if len(recent)>=self.NOTIFICATION_BURST_LIMIT and all(
+                        item["kind"]=="PUBLISH_NOTIFICATION" for item in recent):
+                    rows=sorted(rows,key=lambda row:row["kind"]=="PUBLISH_NOTIFICATION")
             for row in rows:
                 reservation=None
                 if row["kind"]=="EXECUTE_TASK":

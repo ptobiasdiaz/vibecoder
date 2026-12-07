@@ -508,6 +508,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         details = exc.details if isinstance(exc, RemoteError) else {}
         print(f"operación: {exc}", file=sys.stderr)
+        if details.get("method") and details.get("endpoint"):
+            print(f"Endpoint GitHub: {details['method']} {details['endpoint']}", file=sys.stderr)
         if details.get("accepted_permissions"):
             print("Permisos aceptados por el endpoint: " + ", ".join(details["accepted_permissions"]), file=sys.stderr)
         if details.get("status_code") in {403, 404}:

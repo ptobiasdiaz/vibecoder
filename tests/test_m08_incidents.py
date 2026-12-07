@@ -83,6 +83,29 @@ class IncidentNotificationTests(unittest.TestCase):
         scheduler=PersistentScheduler(self.repo,self.workflow,incidents=self.incidents);claimed=scheduler._claim()
         self.assertNotEqual(claimed["kind"],"PUBLISH_NOTIFICATION");self.assertGreater(int(claimed["priority"]),5)
 
+    def test_sustained_notifications_cannot_starve_lower_priority_job_families(self):
+        scheduler=PersistentScheduler(self.repo,self.workflow,incidents=self.incidents)
+        families=("POLL_PROJECT","EXECUTE_TASK","INTERPRET_MESSAGE","GENERATE_PLAN",
+                  "RECONCILE","PUBLISH_PR","APPLY_CORRECTION","CANCEL_PLAN")
+        for ordinal,kind in enumerate(families):
+            with self.subTest(kind=kind):
+                self.repo.execute("DELETE FROM job_leases")
+                self.repo.execute("DELETE FROM capacity_waits")
+                self.repo.execute("DELETE FROM scheduled_jobs")
+                for burst in range(scheduler.NOTIFICATION_BURST_LIMIT):
+                    jid=f"completed-notice-{ordinal}-{burst}"
+                    stamp=f"2027-01-01T00:{ordinal:02d}:{burst:02d}+00:00"
+                    self.repo.execute("INSERT INTO scheduled_jobs VALUES(?,?,?,?,?,'COMPLETED',5,?,1,?,?,?)",
+                        (jid,"project","PUBLISH_NOTIFICATION","notification",jid,NOW,f"completed-notice-key-{ordinal}-{burst}",stamp,stamp))
+                self.repo.execute("INSERT INTO scheduled_jobs VALUES(?,?,?,?,?,'PENDING',5,?,0,?,?,?)",
+                    (f"pending-notice-{ordinal}","project","PUBLISH_NOTIFICATION","notification",f"notice-{ordinal}",NOW,f"pending-notice-key-{ordinal}",NOW,NOW))
+                jid=f"fair-{ordinal}"
+                self.repo.execute("INSERT INTO scheduled_jobs VALUES(?,?,?,?,?,'PENDING',0,?,0,?,?,?)",
+                    (jid,"project",kind,"test",jid,NOW,f"fair-key-{ordinal}",NOW,NOW))
+                claimed=scheduler._claim()
+                self.assertEqual(claimed["id"],jid)
+                scheduler._finish(claimed,"COMPLETED",None)
+
     def test_official_backup_preserves_incident_outbox_and_payload_hash(self):
         import sqlite3
         self.capacity_wait();self.incidents.observe("2026-01-01T00:15:00+00:00");expected=self.repo.query_one("SELECT id,payload_hash,state FROM notification_outbox");self.repo.execute("INSERT INTO operational_pauses VALUES('pause','GLOBAL',NULL,'ALL','backup','test',?,NULL)",(NOW,));backup=MaintenanceService(self.repo,self.root).create_backup("test");copy=sqlite3.connect(Path(backup["path"])/"vibecoder.db");copy.row_factory=sqlite3.Row

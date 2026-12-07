@@ -127,9 +127,10 @@ class HttpGitHubWorkflowAPI:
         except httpx.NetworkError as exc:
             raise GitHubVerificationError(GitHubFailureCategory.NETWORK, "no se pudo conectar con GitHub") from exc
         accepted = tuple(x.strip() for x in response.headers.get("x-accepted-github-permissions", "").split(",") if x.strip())
-        if response.status_code == 401: raise GitHubVerificationError(GitHubFailureCategory.TOKEN_REJECTED, "GitHub rechazó el PAT", status_code=401)
-        if response.status_code == 403: raise GitHubVerificationError(GitHubFailureCategory.ACCESS_DENIED, "GitHub denegó la operación", status_code=403, accepted_permissions=accepted)
-        if response.status_code == 404: raise GitHubVerificationError(GitHubFailureCategory.NOT_FOUND, "recurso GitHub no encontrado o fuera del alcance del PAT", status_code=404, accepted_permissions=accepted)
+        diagnostic={"method":method,"endpoint":path}
+        if response.status_code == 401: raise GitHubVerificationError(GitHubFailureCategory.TOKEN_REJECTED, "GitHub rechazó el PAT", status_code=401, **diagnostic)
+        if response.status_code == 403: raise GitHubVerificationError(GitHubFailureCategory.ACCESS_DENIED, "GitHub denegó la operación", status_code=403, accepted_permissions=accepted, **diagnostic)
+        if response.status_code == 404: raise GitHubVerificationError(GitHubFailureCategory.NOT_FOUND, "recurso GitHub no encontrado o fuera del alcance del PAT", status_code=404, accepted_permissions=accepted, **diagnostic)
         if response.status_code >= 500: raise GitHubVerificationError(GitHubFailureCategory.GITHUB_ERROR, "GitHub no está disponible", status_code=response.status_code)
         if response.status_code not in {200,201,204}: raise GitHubVerificationError(GitHubFailureCategory.GITHUB_ERROR, f"GitHub devolvió HTTP {response.status_code}", status_code=response.status_code)
         if response.status_code == 204:return {}

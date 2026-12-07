@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 import uuid
+import httpx
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -14,7 +15,8 @@ from vibecoder.domain import AgentOriginKind
 from vibecoder.maintenance_v1 import MaintenanceService
 from vibecoder.scheduler_v1 import PersistentScheduler
 from vibecoder.sqlite import SQLiteRepository
-from vibecoder.workflows_v1 import WorkflowService
+from vibecoder.workflows_v1 import HttpGitHubWorkflowAPI, WorkflowService
+from vibecoder.github_identity import GitHubFailureCategory, GitHubVerificationError
 from vibecoder.errors import (ConflictError, RetryDeferred, ValidationError,
                               WorkerUnavailableError)
 from vibecoder.hybrid_sessions import AgentBusyError
@@ -22,6 +24,19 @@ from vibecoder.hybrid_sessions import AgentBusyError
 
 class Identity:
     def credential_for_internal_use(self): return "secret-test-token", {"github_user_id":7,"login":"owner"}
+
+
+class GitHubWorkflowDiagnosticsTests(unittest.TestCase):
+    def test_http_failure_identifies_safe_method_and_endpoint_without_token(self):
+        api=HttpGitHubWorkflowAPI(transport=httpx.MockTransport(lambda request:httpx.Response(
+            404,json={"message":"not found"},headers={"X-Accepted-GitHub-Permissions":"pull_requests=read; contents=read"})))
+        with self.assertRaises(GitHubVerificationError) as caught:
+            api.pull_request("secret-test-token","owner/demo",8)
+        error=caught.exception
+        self.assertEqual(error.category,GitHubFailureCategory.NOT_FOUND)
+        self.assertEqual(error.details["method"],"GET")
+        self.assertEqual(error.details["endpoint"],"/repos/owner/demo/pulls/8")
+        self.assertNotIn("secret-test-token",str(error.details))
 
 class API:
     def __init__(self): self.posted=[];self.pull_requests=[];self.updated_pull_requests=[];self.current_sha=None;self.branches={};self.labels={"vibecoder:active"};self.events_data=[{"id":1,"event":"labeled","label":{"name":"vibecoder:active"},"actor":{"id":7},"created_at":"2026-01-01T00:00:00+00:00"}]

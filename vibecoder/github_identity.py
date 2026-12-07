@@ -39,7 +39,8 @@ class GitHubVerificationError(OperationError):
 
     def __init__(self, category: GitHubFailureCategory, message: str, *,
                  status_code: int | None = None, retry_after: int | None = None,
-                 accepted_permissions: tuple[str, ...] = ()):
+                 accepted_permissions: tuple[str, ...] = (),
+                 method: str | None = None, endpoint: str | None = None):
         self.category = category
         self.status_code = status_code
         self.retry_after = retry_after
@@ -51,6 +52,10 @@ class GitHubVerificationError(OperationError):
             details["retry_after"] = retry_after
         if accepted_permissions:
             details["accepted_permissions"] = list(accepted_permissions)
+        if method is not None:
+            details["method"] = method
+        if endpoint is not None:
+            details["endpoint"] = endpoint
         super().__init__(message, details=details)
 
 

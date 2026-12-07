@@ -84,7 +84,7 @@ no iniciada.
 | M08.4 | Renderizado Markdown y Unicode | Completado offline |
 | M08.5 | Notificaciones deterministas, persistentes e idempotentes | Completado offline |
 | M08.6 | Robustez temporal y recuperación de discrepancias | Completado offline |
-| M08.7 | Actualización compatible, aceptación focal y recuperación real | En curso: fase A Debian superada; fases B/C pendientes |
+| M08.7 | Actualización compatible, aceptación focal y recuperación real | Parcial: fases A/B; fase C y AC08-30 bloqueadas por falta de servidor autorizado |
 | M08.8 | Documentación, paquete definitivo y consolidación de 0.0.2 | Pendiente |
 
 Orden previsto: M08.1–M08.6 se desarrollan principalmente offline; M08.7

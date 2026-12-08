@@ -71,8 +71,8 @@ def main() -> int:
         copy(ROOT/"docs/operations/backup-restore.md",stage/"usr/share/doc/vibecoder/backup-restore.md",0o644)
         copy(ROOT/"docs/releases/v0.0.2.md",stage/"usr/share/doc/vibecoder/release-notes.md",0o644)
         copy(ROOT/"debian/copyright",stage/"usr/share/doc/vibecoder/copyright",0o644)
-        copy(ROOT/"debian/changelog",stage/"usr/share/doc/vibecoder/changelog",0o644)
-        compress(stage/"usr/share/man/man1/vibecoder.1");compress(stage/"usr/share/doc/vibecoder/changelog")
+        copy(ROOT/"debian/changelog",stage/"usr/share/doc/vibecoder/changelog.Debian",0o644)
+        compress(stage/"usr/share/man/man1/vibecoder.1");compress(stage/"usr/share/doc/vibecoder/changelog.Debian")
         for name in ("postinst","prerm","postrm"):
             target=stage/"DEBIAN"/name
             target.write_text((ROOT/"debian"/name).read_text().replace("#DEBHELPER#\n",""),encoding="utf-8")

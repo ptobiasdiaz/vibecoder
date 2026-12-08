@@ -1,4 +1,8 @@
-# Primera configuración
+# Primera configuración histórica de 0.4.0
+
+Este documento conserva evidencia de la línea retirada 0.4.0. No se aplica a
+vibecoder 0.0.2. Para la release activa use el
+[tutorial integral](../tutorial.md) y la [instalación Debian](debian.md).
 
 ## Instalación interactiva
 

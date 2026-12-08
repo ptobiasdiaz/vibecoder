@@ -7,7 +7,7 @@ Este recorrido parte de una instalación limpia y termina con desarrollo multiag
 1. Instale el paquete:
 
    ```bash
-   sudo apt install ./vibecoder_0.0.2_amd64.deb
+   sudo apt install ./vibecoder_0.0.2-1_amd64.deb
    sudo usermod -aG vibecoder-admin "$USER"
    ```
 
@@ -142,14 +142,32 @@ Consulte workflow, scheduler e intentos sin consumir inferencia:
 vibecoder workflow status --json
 vibecoder job list --json
 vibecoder attempt list --json
+vibecoder incident list --state OPEN --json
+vibecoder notification list --state UNKNOWN --json
+vibecoder clock status --json
 ```
 
-Un retry funcional explícito conserva la tarea; use UUID si una referencia visible es ambigua entre proyectos:
+Un retry funcional explícito de un fallo conocido conserva la tarea; use UUID
+si una referencia visible es ambigua entre proyectos:
 
 ```bash
 vibecoder task retry issue25-t4
 vibecoder task retry 00000000-0000-0000-0000-000000000000
 ```
+
+Una tarea `UNKNOWN` no usa ese retry. Primero inspeccione y reconcilie evidencia:
+
+```bash
+vibecoder task inspect TASK --json
+vibecoder task reconcile TASK --json
+vibecoder session inspect SESSION --json
+vibecoder session reconcile SESSION --json
+vibecoder recovery list --task TASK --json
+```
+
+Sólo un administrador autorizado, después de las comprobaciones obligatorias,
+puede aplicar `task resolve --resolution retry|fail|cancel`. `cancel` afecta al
+plan completo. Nunca edite SQLite ni use una resolución para declarar éxito.
 
 Retire un worker de forma durable:
 

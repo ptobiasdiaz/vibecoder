@@ -17,7 +17,8 @@
 - **Corrección:** M08.3 comparte la gramática entre dominio, schema e
   instrucciones, emite diagnósticos estructurados y permite una sola corrección
   durable del plan completo. Una propuesta inválida nunca crea revisión.
-- **Aceptación/estado:** AC08-01/02 PASS offline; proveedor real pendiente M08.7.
+- **Aceptación/estado:** AC08-01/02 PASS; proveedor real produjo un plan válido
+  y la corrección acotada conserva cobertura determinista.
 
 ## DF02-02 — Ausencia de notificaciones de incidencias
 
@@ -50,7 +51,8 @@
 - **Corrección/prioridad/hito:** esquema v14 conserva timestamp remoto del
   comentario; orden causal estricto, retención durable, diagnóstico UTC frente
   a monotónico y recuperación por marker. M08.6, alta.
-- **Aceptación/estado:** AC08-20–22 PASS offline; aceptación real pendiente M08.7.
+- **Aceptación/estado:** AC08-20–22 PASS; aprobación remota exacta live y skew,
+  empate, retención y recuperación cubiertos determinísticamente.
 
 ## DF02-04 — Unicode y Markdown
 
@@ -64,8 +66,8 @@
 - **Solución/prioridad/hito:** renderizadores Markdown tipados y listas;
   decodificación exclusiva de contratos JSON conocidos; serialización
   canónica intacta; M08.4, media.
-- **Aceptación/estado:** AC08-03/04 PASS offline; Unicode, escapes literales,
-  digest e idempotencia cubiertos. Evidencia GitHub real pendiente de M08.7.
+- **Aceptación/estado:** AC08-03/04 PASS; Unicode, escapes literales, digest e
+  idempotencia cubiertos, con comentario y PR confirmados en GitHub real.
 
 ## DF02-05 — Falta temporal de capacidad
 
@@ -79,7 +81,8 @@
   workspaces; se observaron 35 intentos en dogfooding.
 - **Corrección consolidada:** M08.2 reserva capacidad antes del intento, persiste
   un episodio estable y aplica backoff 5–300 s con reactivación por capacidad.
-- **Aceptación/estado:** AC08-08–10 PASS offline; evidencia live pendiente M08.7.
+- **Aceptación/estado:** AC08-08–10 PASS; 24 horas simuladas y 900 segundos
+  reales sin intentos artificiales, seguidos de un único intento efectivo.
 
 ## DF02-06 — Recuperación administrativa de UNKNOWN
 
@@ -93,9 +96,10 @@
   duplicar efectos, pero puede inmovilizar tareas y retiradas.
 - **Propuesta/prioridad/hito:** ADR-0034 y diseño M08.1; crítica. Probable
   migración aditiva compatible desde v9.
-- **Aceptación/estado:** AC08-11–19, 27 y 28 cubiertos offline por M08.1; AC08-30
-  permanece pendiente. Las dos tareas reales no se inspeccionaron por
-  prohibición de acceso al servidor de trabajo.
+- **Aceptación/estado:** AC08-11–19, 27 y 28 cubiertos por escenarios
+  controlados. AC08-30 se acepta como histórico no aplicable porque el
+  propietario comunicó que ya no existen tareas `UNKNOWN`; no se atribuye una
+  recuperación de las dos tareas originales.
 
 ## DF02-07 — Verificación sin commit
 
@@ -111,5 +115,5 @@
   dirige verificaciones de solo lectura al flujo conversacional. No usa
   palabras clave ni altera `NO_CHANGES`. Planes existentes se cancelan o
   reemplazan mediante un nuevo plan, sin reescritura.
-- **Aceptación/estado:** AC08-23/24 PASS offline; comportamiento semántico con
-  proveedor real pendiente M08.7. Tipos de tarea se reservan a 0.0.3.
+- **Aceptación/estado:** AC08-23/24 PASS; comportamiento real y casos
+  deterministas cubiertos. Tipos de tarea se reservan a 0.0.3.

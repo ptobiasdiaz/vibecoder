@@ -33,7 +33,7 @@ Ningún escenario está superado en M08.0.
 | AC08-27 | update no limpia UNKNOWN | migration, M08.1–7 | PASS: tarea, intento, run, sesión, lease, publicación y barrera preservados | PASS VM; tareas reales pendientes | barreras |
 | AC08-28 | backup preserva resoluciones | recovery, M08.1 | PASS: backups oficiales v9 y v14 creados; v9 verificado | PASS VM focal | recuperación |
 | AC08-29 | regresión completa | todos, M08.7 | PASS: 412 pruebas, 0 fallos, 0 omisiones | PASS live: planificación, capacidad, notificaciones, tarea y PR | todas |
-| AC08-30 | tareas reales recuperables si es seguro | recovery, M08.7 | evidencia sintética complementaria | BLOCKED: servidor de trabajo no autorizado; tareas no consultadas | UNKNOWN/fencing |
+| AC08-30 | tareas reales recuperables si es seguro | recovery, M08.7 | PASS: inspección, reconciliación y resolución cubiertas con escenarios controlados | N/A aceptado por el propietario: comunicó que ya no existen tareas `UNKNOWN`; no se ejecutó ni se atribuye recuperación histórica | UNKNOWN/fencing |
 
 Focal M08.7 heredado de M08.5: la evidencia durable del intento conserva
 incidencias breves sin obligar a publicar avisos obsoletos; una cola finita de

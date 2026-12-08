@@ -24,7 +24,7 @@ La release es `amd64`, requiere systemd, Python 3.11+, Git y HTTPS. La campaña 
 ## Inicio rápido
 
 ```bash
-sudo apt install ./vibecoder_0.0.2_amd64.deb
+sudo apt install ./vibecoder_0.0.2-1_amd64.deb
 sudo usermod -aG vibecoder-admin "$USER"
 # cerrar la sesión Linux y volver a entrar
 
@@ -57,4 +57,11 @@ En GitHub, añada `vibecoder:active` a una Issue y converse normalmente. Una fra
 
 ## Estado y limitaciones
 
-0.0.2 superó 276 pruebas offline y una campaña real de 36 escenarios: 34 PASS y dos PASS con limitaciones aceptadas. No existe interfaz web, Telegram, merge automático ni transferencia de sesiones o credenciales entre workers. Codex 0.167.0 es la versión validada. Cualquier operación `UNKNOWN` se bloquea hasta obtener evidencia; nunca se reintenta a ciegas.
+0.0.2 estabilizado superó 412 pruebas offline y la campaña integrada M08. La
+aceptación real cubrió planificación, Unicode/Markdown, capacidad y
+notificaciones sin inferencia. Las respuestas perdidas remotas y rate limits se
+validaron mediante adaptadores para no provocar efectos ambiguos o abuso. No
+existe interfaz web, Telegram, merge automático ni transferencia de sesiones o
+credenciales entre workers. Codex 0.167.0 es la versión validada. Cualquier
+operación `UNKNOWN` se bloquea hasta obtener evidencia; nunca se reintenta a
+ciegas.

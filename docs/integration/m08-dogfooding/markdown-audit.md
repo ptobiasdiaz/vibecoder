@@ -38,4 +38,4 @@ comillas, barras, saltos, código Markdown, HTML/marker y texto literal
 `\u00f1`.
 
 Estado: **corregido offline**. La comprobación de presentación real en GitHub
-queda pendiente de M08.7.
+fue confirmada durante M08.7 mediante comentario y cuerpo de PR reales.

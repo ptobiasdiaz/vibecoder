@@ -1,13 +1,16 @@
-vibecoder (0.0.2) unstable; urgency=medium
+vibecoder (0.0.2-1) unstable; urgency=medium
 
   * Add permanent agents, neutral history and hybrid sessions.
   * Add approved multi-agent planning and natural GitHub conversations.
   * Add label-driven activation, approval, cancellation and successive plans.
   * Add controlled worker retirement and cumulative Issue task numbering.
   * Add deterministic branches, pull request titles and traceability metadata.
-  * Validate schema v9 and the complete workflow on Debian Sid.
+  * Add controlled UNKNOWN recovery, persistent capacity waits and fencing.
+  * Add bounded plan correction, Unicode Markdown and incident notifications.
+  * Add remote event chronology and temporal diagnostics.
+  * Validate schema v14 and the complete workflow on Debian Sid.
 
- -- Tobias Diaz <tobias.diaz@uclm.es>  Fri, 04 Dec 2026 20:00:00 +0100
+ -- Tobias Diaz <tobias.diaz@uclm.es>  Tue, 08 Dec 2026 18:00:00 +0100
 
 vibecoder (0.0.1) unstable; urgency=medium
 

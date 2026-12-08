@@ -1225,7 +1225,7 @@ class WorkflowService:
 
     def _poll_pull_requests(self, project, token, api, authorized) -> int:
         merged=0
-        for row in self.repository.query_all("SELECT pr.*,t.plan_revision_id FROM pull_requests pr JOIN tasks t ON t.id=pr.task_id JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN issue_workflows i ON i.id=p.issue_id WHERE i.project_id=?", (project["id"],)):
+        for row in self.repository.query_all("SELECT pr.*,t.plan_revision_id FROM pull_requests pr JOIN tasks t ON t.id=pr.task_id JOIN plan_revisions p ON p.id=t.plan_revision_id JOIN issue_workflows i ON i.id=p.issue_id WHERE i.project_id=? AND pr.status<>'MERGED'", (project["id"],)):
             remote=api.pull_request(token,project["canonical_name"],int(row["number"]))
             if bool(remote.get("merged")) and not self.repository.query_one("SELECT 1 FROM verified_merges WHERE pull_request_id=?", (row["id"],)):
                 sha=str(remote.get("merge_commit_sha") or ""); self.repository.execute("INSERT INTO verified_merges VALUES(?,?,?,?,?)", (str(uuid.uuid4()),row["id"],sha,"HUMAN",utc_now())); self.repository.execute("UPDATE pull_requests SET status='MERGED',merge_commit_sha=?,updated_at=? WHERE id=?", (sha,utc_now(),row["id"])); merged+=1

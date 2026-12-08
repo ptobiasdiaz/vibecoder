@@ -39,7 +39,7 @@ class GitHubWorkflowDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("secret-test-token",str(error.details))
 
 class API:
-    def __init__(self): self.posted=[];self.pull_requests=[];self.updated_pull_requests=[];self.current_sha=None;self.branches={};self.labels={"vibecoder:active"};self.events_data=[{"id":1,"event":"labeled","label":{"name":"vibecoder:active"},"actor":{"id":7},"created_at":"2026-01-01T00:00:00+00:00"}]
+    def __init__(self): self.posted=[];self.pull_requests=[];self.polled_pull_requests=[];self.updated_pull_requests=[];self.current_sha=None;self.branches={};self.labels={"vibecoder:active"};self.events_data=[{"id":1,"event":"labeled","label":{"name":"vibecoder:active"},"actor":{"id":7},"created_at":"2026-01-01T00:00:00+00:00"}]
     def issues(self, token, repository):
         return [{"id":101,"number":1,"user":{"id":7},"body":"Build it","labels":[{"name":x} for x in sorted(self.labels)],"created_at":"2026-01-01T00:00:00+00:00"},
                 {"id":102,"number":2,"user":{"id":99},"body":"SECRET UNTRUSTED","created_at":"2026-01-01T00:00:00+00:00"}]
@@ -53,7 +53,7 @@ class API:
         value={"id":900,"number":3,**kw};self.pull_requests.append(value);return value
     def update_pull_request(self,*a,**kw): self.updated_pull_requests.append({"number":a[-1],**kw});return {"id":900,"number":a[-1],**kw}
     def find_pull_request(self,*a,**kw): return None
-    def pull_request(self,*a,**kw): return {"merged":False}
+    def pull_request(self,*a,**kw): self.polled_pull_requests.append(int(a[-1]));return {"merged":False}
     def reviews(self,*a,**kw): return []
     def branch_sha(self,*a,**kw):
         branch=str(a[-1]);return self.branches.get(branch,self.current_sha if branch=="main" else None)
@@ -325,6 +325,13 @@ class M06WorkflowTests(unittest.TestCase):
         task=self.repo.query_one("SELECT * FROM tasks");run=self.service.execute_task(task["id"]);self.assertEqual(run["status"],"SUCCEEDED");self.assertEqual(self.repo.query_one("SELECT count(*) n FROM pull_requests")["n"],1)
         self.assertEqual(task["visible_ref"],"issue1-t1");self.assertEqual(task["canonical_branch"],"vibecoder/issue1-p1-t1")
         self.assertEqual(self.api.pull_requests[0]["title"],"issue1-t1: Implement");self.assertIn('"task_ref":"issue1-t1"',self.api.pull_requests[0]["body"]);self.assertIn(f"vibecoder-task-metadata:v1:{task['id']}",self.api.pull_requests[0]["body"])
+
+    def test_poll_does_not_requery_terminal_merged_pull_requests(self):
+        self.test_task_creates_commit_and_pull_request_without_giving_pat_to_worker()
+        self.repo.execute("UPDATE pull_requests SET status='MERGED'")
+        project=self.repo.query_one("SELECT p.*,r.canonical_name FROM projects p JOIN github_repositories r ON r.id=p.repository_id WHERE p.id='project'")
+        self.assertEqual(self.service._poll_pull_requests(project,"token",self.api,{7}),0)
+        self.assertEqual(self.api.polled_pull_requests,[])
 
     def test_canonical_branch_collision_is_blocked_without_overwrite_or_random_suffix(self):
         self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows");plan=self.service.generate_plan(issue["id"]);self.service.approve_plan(issue["id"],plan["canonical_hash"],7,"approval")

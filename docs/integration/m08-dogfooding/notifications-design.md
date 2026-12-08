@@ -55,3 +55,19 @@ al ledger. Triggers protegen payload e identidades. Los jobs
 `PUBLISH_NOTIFICATION` usan prioridad 5 y no consumen capacidad de agente. Las
 barreras de ejecución permiten informar de su propia incidencia; una pausa,
 GitHub offline o una barrera de restore impiden el envío.
+
+Una cuota persistente limita a ocho las publicaciones completadas consecutivas
+cuando existe otro job elegible. Después progresa el job no-notificación más
+prioritario, aunque su prioridad sea inferior a 5. Así una llegada sostenida no
+produce starvation de polling, conversaciones, planificación, tareas,
+reconciliaciones, PR, correcciones o cancelaciones; el historial de jobs hace
+que el límite sobreviva a reinicios.
+
+## Evidencia live M08.7
+
+La Issue #9 confirmó el umbral real de 900 segundos, una apertura y una
+recuperación publicadas, correlacionadas y deduplicadas. Nueve reevaluaciones de
+capacidad produjeron cero intentos/runs/sesiones/workspaces. Un reinicio antes de
+recuperar y otro posterior conservaron exactamente dos comentarios, una entrega
+por transición, sus markers y hashes. La publicación funcionó sin worker READY
+y sin inferencia.

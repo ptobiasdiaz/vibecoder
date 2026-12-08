@@ -1,5 +1,10 @@
 # Actualizaciones y rollback
 
+Para el paquete provisional de aceptación M08.7 de la línea 0.0.2 y la
+inspección posterior de estados `UNKNOWN`, use el
+[procedimiento manual M08.7](m08.7-manual-upgrade.md). Ese procedimiento no
+autoriza por sí mismo ninguna resolución administrativa excepcional.
+
 ## Preparación manual
 
 ```bash

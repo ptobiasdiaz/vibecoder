@@ -54,3 +54,16 @@ intentos/runs/workspaces/sesiones/leases/inferencias. La recuperación de
 capacidad creó un único intento. Las carreras de agente, worker no READY,
 reinicio y ejecución larga están cubiertas offline. La evidencia live se reserva
 a M08.7.
+
+## Evidencia live M08.7
+
+`issue9-t1` esperó 900 segundos reales con cero workers READY. El job y episodio
+conservaron identidad durante nueve reevaluaciones y un reinicio. Antes de
+recuperar capacidad no existieron intentos, runs, sesiones, workspaces, leases o
+reservas. Al habilitar el worker se consumió una reserva y se creó exactamente
+un intento efectivo, que terminó correctamente y abrió el PR #10.
+
+La campaña detectó además starvation potencial de jobs con prioridad inferior a
+las notificaciones. Una cuota durable de ocho `PUBLISH_NOTIFICATION` completados
+fuerza después progreso no-notificación. Las pruebas deterministas cubren todas
+las familias operativas relevantes, sin alterar sus prioridades relativas.

@@ -30,8 +30,9 @@
   projection; pérdida de operabilidad, no de datos.
 - **Solución/prioridad/hito:** incidencias, outbox determinista, ledger y
   reconciliación por marcador en esquema v13; M08.5, alta.
-- **Aceptación/estado:** AC08-05–07 PASS offline; entrega GitHub real pendiente
-  de M08.7.
+- **Aceptación/estado:** AC08-05–07 PASS. M08.7 publicó en GitHub una incidencia
+  real de capacidad tras 900 segundos y su recuperación correlacionada, sin
+  worker READY ni inferencia, con deduplicación comprobada tras reinicios.
 
 ## DF02-03 — Sincronización horaria
 

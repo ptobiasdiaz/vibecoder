@@ -1,0 +1,69 @@
+# Registro DF02B — segunda campaña de dogfooding
+
+## DF02B-01 — Falso timeout al crear un worker
+
+- **Severidad:** baja.
+- **Observado:** `worker add` terminó en la CLI con código 5 y «tiempo de espera
+  agotado», pero el worker se creó y quedó operativo.
+- **Causa confirmada:** `ControlClient` aplica 15 segundos a `worker.add`; el
+  alta real observada duró 22,416 segundos. El daemon ejecuta síncronamente la
+  operación y no la cancela cuando el cliente cierra el socket.
+- **Evidencia durable:** `worker_registration_operations` terminó
+  `COMPLETED/SUCCEEDED`; el worker terminó `READY`.
+- **Limitación de evidencia:** la operación no conserva tiempos por subfase, de
+  modo que no puede atribuirse con certeza el tramo lento a detección,
+  verificación, instalación, provisión o probe.
+- **Corrección prevista:** M09.3 reutilizará la operación durable, ampliará la
+  espera específica según el contrato real y permitirá consultar el resultado
+  tras una pérdida de comunicación, sin crear un segundo subsistema de jobs.
+
+## DF02B-02 — Restore incompatible con symlinks de `venv`
+
+- **Severidad:** alta.
+- **Observado:** `restore_workspace()` rechazó `python3 -> /usr/bin/python3`
+  con `ValueError: symlink fuera del workspace`.
+- **Causa confirmada:** `prepare_workspace()` y `restore_workspace()` llaman a
+  `Path.resolve()` y exigen que el destino resuelto quede dentro del workspace,
+  aunque el recorrido usa `followlinks=False` y solo necesita operar sobre el
+  enlace.
+- **Reproducción:** un `python3 -m venv` real generó el enlace y reprodujo la
+  excepción exacta en la VM, sin dependencias descargadas.
+- **Consecuencia adicional:** restore es incremental; antes de fallar cambió la
+  raíz y parte del árbol a `vibecoder`, dejando `.git`, tests y partes de
+  `.venv`/`.venv-check` bajo el UID del worker.
+- **Corrección prevista:** M09.1 conservará el texto de los enlaces y cambiará
+  únicamente el enlace, nunca su destino, mediante un recorrido confinado y
+  sin seguimiento.
+
+## DF02B-03 — Fallo post-runtime clasificado como prelaunch
+
+- **Severidad:** crítica.
+- **Observado:** una tarea con cambios locales terminó como
+  `FAILED/FUNCTIONAL`, categoría `PRELAUNCH_REJECTED`.
+- **Causa confirmada:** el resultado de `launcher.invoke()` queda solo en
+  memoria; `restore_workspace()` se ejecuta en `finally`; el `ValueError` llega
+  al capturador exterior, que clasifica cualquier `ValueError` o
+  `PermissionError` como `PRELAUNCH_REJECTED` y sustituye el resultado.
+- **Reproducción:** un runtime falso devolvió `SUCCEEDED` con referencia y
+  resultado estructurado; el restore posterior falló y la respuesta solo
+  conservó `PRELAUNCH_REJECTED`.
+- **Corrección prevista:** M09.2 separará fase, resultado del runtime, resultado
+  de restauración, entrega y resultado final de tarea, con handoff durable e
+  importación idempotente.
+
+## Ejecución histórica `issue1-t1`
+
+Hechos confirmados: intento `9a4194b0-deda-4990-8c78-16f749e5c6cd`, ejecución
+`21323c3d-fe99-4fa2-9ad8-7785595562df`, sesión
+`5e51b257-2b2b-4f21-b852-2ccf93f043d2`, workspace
+`d9f7dbb4-2ec1-58e1-a3f6-86adcde5b613`, lease generación 1 liberado como
+`PROVIDER_FAILED`, ausencia de operaciones externas ambiguas y cambios Git sin
+commit (`README.md`, `pyproject.toml`, `src/`, `tests/`). La raíz y parte del
+árbol pertenecen al daemon y el resto al worker. La sesión persiste `ACTIVE` y
+la inspección administrativa no autoriza reconcile, retry, fail ni cancel.
+
+No están disponibles el resultado semántico original, la referencia nativa del
+proveedor ni turnos neutrales correlacionados. Los cambios locales no demuestran
+cumplimiento del contrato. El intento no se declara recuperable; M09.4 volverá
+a inspeccionarlo después de actualizar, sin alterar evidencias ni repetir la
+inferencia salvo decisión administrativa válida bajo ADR-0034.

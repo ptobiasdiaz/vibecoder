@@ -91,3 +91,20 @@ Orden previsto: M08.1–M08.6 se desarrollan principalmente offline; M08.7
 concentra actualización y evidencia real sin repetir toda M07.9; M08.8 consolida
 artefacto y tag de forma controlada. El registro y matriz están en
 `docs/integration/m08-dogfooding/`.
+
+## M09 — Segunda estabilización de 0.0.2
+
+M09 conserva versión funcional 0.0.2 y compatibilidad de datos, con revisión
+Debian definitiva `0.0.2-2`. No inicia 0.0.3.
+
+| Milestone | Scope | State |
+|---|---|---|
+| M09.0 | Auditoría DF02B-01–03, reproducción, seguridad acotada y diseño | Completado; sin cambios funcionales |
+| M09.1 | Symlinks y operaciones seguras/idempotentes de workspace | Pendiente |
+| M09.2 | Clasificación por fases, handoff durable y recuperación | Pendiente |
+| M09.3 | Timeout, consulta e idempotencia del alta de workers | Pendiente |
+| M09.4 | Aceptación integrada, actualización y recuperación histórica | Pendiente |
+| M09.5 | Consolidación definitiva Debian 0.0.2-2 | Pendiente |
+
+Las pruebas automatizadas acompañan M09.1–M09.3; M09.4 concentra la campaña
+real. Registro, diseños y AC09 están en `docs/integration/m09-dogfooding/`.

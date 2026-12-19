@@ -21,6 +21,7 @@ install -d -o vibecoder -g vibecoder-runtime -m 0710 /var/lib/vibecoder/workers
 install -d -o vibecoder -g vibecoder -m 0755 /var/lib/vibecoder/plugins
 install -d -o vibecoder -g vibecoder -m 0700 /var/lib/vibecoder/secrets
 install -d -o vibecoder -g vibecoder -m 0700 /var/lib/vibecoder/backups
+install -d -o root -g root -m 0700 /var/lib/vibecoder/runtime-handoffs
 install -d -o vibecoder -g vibecoder-runtime -m 0711 /run/vibecoder
 
 # Python bytecode is generated at runtime and is not owned by dpkg.  Remove

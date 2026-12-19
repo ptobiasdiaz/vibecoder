@@ -17,16 +17,16 @@ ninguna corrección está aceptada todavía.
 | AC09-10 | componentes intermedios no permiten escape | Linux / M09.1 | PENDING |
 | AC09-11 | hardlinks, mounts y especiales obedecen política | Linux / M09.1 | PASS_LIMITED: hardlink/FIFO; mount pendiente |
 | AC09-12 | restore parcial se reanuda idempotentemente | offline+Debian / M09.1 | PASS_OFFLINE; aceptación integrada pendiente |
-| AC09-13 | fallo pre-runtime conserva `PRELAUNCH_REJECTED` | offline / M09.2 | PENDING |
-| AC09-14 | fallo post-runtime nunca es prelaunch | offline / M09.2 | PENDING |
-| AC09-15 | resultado conocido sobrevive a restore fallido | offline / M09.2 | PENDING |
-| AC09-16 | handoff sobrevive reinicio/pérdida de respuesta | Debian / M09.2 | PENDING |
-| AC09-17 | importación repetida es idempotente y hash inmutable | offline / M09.2 | PENDING |
-| AC09-18 | resultado ausente conserva incertidumbre | offline / M09.2 | PENDING |
-| AC09-19 | intento original continúa sin inferencia repetida | offline+Debian / M09.2 | PENDING |
-| AC09-20 | fencing/resultados tardíos siguen protegidos | offline / M09.2 | PENDING |
+| AC09-13 | fallo pre-runtime conserva `PRELAUNCH_REJECTED` | offline / M09.2 | PASS_OFFLINE |
+| AC09-14 | fallo post-runtime nunca es prelaunch | offline / M09.2 | PASS_OFFLINE |
+| AC09-15 | resultado conocido sobrevive a restore fallido | offline / M09.2 | PASS_OFFLINE |
+| AC09-16 | handoff sobrevive reinicio/pérdida de respuesta | Debian / M09.2 | PASS_LIMITED: spool/replay offline; aceptación Debian M09.4 |
+| AC09-17 | importación repetida es idempotente y hash inmutable | offline / M09.2 | PASS_OFFLINE |
+| AC09-18 | resultado ausente conserva incertidumbre | offline / M09.2 | PASS_OFFLINE |
+| AC09-19 | intento original continúa sin inferencia repetida | offline+Debian / M09.2 | PASS_LIMITED: resultado/import conservados; consolidación integrada M09.4 |
+| AC09-20 | fencing/resultados tardíos siguen protegidos | offline / M09.2 | PASS_OFFLINE |
 | AC09-21 | efectos externos ambiguos bloquean recuperación | offline / M09.2 | PENDING |
-| AC09-22 | históricos no se reclasifican automáticamente | migration / M09.2 | PENDING |
+| AC09-22 | históricos no se reclasifican automáticamente | migration / M09.2 | PASS_OFFLINE |
 | AC09-23 | alta >15 s comunica éxito confirmado | Debian / M09.3 | PENDING |
 | AC09-24 | desconexión consulta resultado sin duplicar worker | offline+Debian / M09.3 | PENDING |
 | AC09-25 | alta fallida mantiene código/diagnóstico correctos | offline / M09.3 | PENDING |

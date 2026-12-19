@@ -90,6 +90,10 @@ validated 0.0.1 baseline. Do not add compatibility mechanisms for retired
 - M08.5 makes schema v13 incidents and notification outbox authoritative.
   Notifications are deterministic daemon effects, never inference; immutable
   payloads use the external ledger and ambiguous delivery is never retried blindly.
+- M09.2 makes schema v15 execution phase evidence, durable runtime handoffs and
+  workspace restorations authoritative. A known runtime result never erases a
+  later restore failure, but cannot complete a task without restore, fencing,
+  contract, Git and ledger checks; conflicting handoff content is a barrier.
 - The CLI must never open SQLite. Mutations belong to the daemon and use kernel peer credentials.
 - The GitHub PAT is daemon-owned secret material. Never include it in domain
   objects, diagnostics, audit details, exceptions, URLs, arguments or plugin contracts.

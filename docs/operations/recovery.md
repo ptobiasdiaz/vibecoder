@@ -52,3 +52,11 @@ Está prohibido editar SQLite, despejar barreras aisladamente, reutilizar tokens
 o sesiones inciertas, declarar éxito administrativo, ignorar una publicación
 UNKNOWN o usar force-push. Si `actions` explica que la terminación no está
 confirmada, el bloqueo es el resultado seguro esperado.
+# Evidencia de ejecución v15
+
+`task inspect --json` incluye, cuando exista,
+`runtime_result_handoff`, `workspace_restoration` y `execution_phases`. Un
+outcome runtime conocido no autoriza por sí solo retry, éxito o consolidación.
+Una restauración pendiente/fallida conserva el intento original bloqueado y
+debe reconciliarse sin repetir inferencia; si el resultado original no existe,
+se mantienen `UNKNOWN` y las comprobaciones de ADR-0034.

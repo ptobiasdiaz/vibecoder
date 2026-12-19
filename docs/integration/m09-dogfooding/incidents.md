@@ -52,12 +52,13 @@
 - **Reproducción:** un runtime falso devolvió `SUCCEEDED` con referencia y
   resultado estructurado; el restore posterior falló y la respuesta solo
   conservó `PRELAUNCH_REJECTED`.
-- **Corrección prevista:** M09.2 separará fase, resultado del runtime, resultado
-  de restauración, entrega y resultado final de tarea, con handoff durable e
-  importación idempotente.
-- **Estado tras M09.1:** un fallo de política de workspace conserva ya
-  `WORKSPACE_PREPARE_FAILED`/`WORKSPACE_RESTORE_FAILED`, pero todavía puede
-  perder el resultado runtime; DF02B-03 permanece abierto hasta M09.2.
+- **Corrección implementada en M09.2:** el launcher persiste un envelope
+  inmutable antes del restore; SQLite v15 conserva por separado handoff,
+  evidencia de fases y restauración. Un restore fallido bloquea con
+  `WORKSPACE_RESTORE_FAILED` sin sustituir el resultado runtime ni convertirlo
+  en prelaunch. Import, replay y acuse son idempotentes por identidad/hash.
+- **Aceptación:** regresión offline satisfactoria; actualización Debian y
+  recuperación integrada permanecen reservadas para M09.4.
 
 ## Ejecución histórica `issue1-t1`
 

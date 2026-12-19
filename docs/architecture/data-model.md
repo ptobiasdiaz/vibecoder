@@ -73,3 +73,11 @@ registro visible y la autoridad para aprobaciones y merges cuando se integre.
 - `supervisor_controls`: pausas globales o por proyecto para toda actividad,
   inferencia o publicación.
 - `supervisor_activity`: observabilidad local estructurada sin secretos.
+## Resultado runtime durable (schema v15)
+
+`runtime_result_handoffs` conserva el resultado original capturado antes de
+restore; `workspace_restorations` representa la transferencia posterior y
+`execution_phase_evidence` conserva la fase demostrada. Ninguna de estas
+entidades sustituye el estado de tarea: la consolidación sigue revalidando
+fencing, plan, contrato Git y ledger externo. Identidad repetida con contenido
+distinto activa una barrera en vez de sobrescribir evidencia.

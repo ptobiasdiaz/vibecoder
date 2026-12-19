@@ -24,7 +24,7 @@ class SQLiteTests(unittest.TestCase):
 
     def test_initializes_schema_two_and_integrity(self):
         db = SQLiteRepository(self.path)
-        self.assertEqual(db.schema_version, 14)
+        self.assertEqual(db.schema_version, 15)
         self.assertEqual(db.integrity_check(), ["ok"])
         db.close()
         self.assertEqual(classify_database(self.path), DatabaseKind.CURRENT)
@@ -114,6 +114,9 @@ class SQLiteTests(unittest.TestCase):
         connection=sqlite3.connect(self.path)
         try:
             connection.execute("PRAGMA foreign_keys=OFF")
+            connection.execute("DROP TABLE workspace_restorations")
+            connection.execute("DROP TABLE execution_phase_evidence")
+            connection.execute("DROP TABLE runtime_result_handoffs")
             connection.execute("DROP TABLE temporal_event_holds")
             connection.execute("DROP TABLE temporal_diagnostics")
             connection.execute("ALTER TABLE workflow_publications DROP COLUMN remote_created_at")
@@ -136,7 +139,7 @@ class SQLiteTests(unittest.TestCase):
         finally:connection.close()
         self.assertEqual(classify_database(self.path),DatabaseKind.MIGRATABLE)
         migrated=SQLiteRepository(self.path)
-        self.assertEqual(migrated.schema_version,14)
+        self.assertEqual(migrated.schema_version,15)
         self.assertEqual(migrated.query_one("SELECT status FROM recovery_barriers WHERE id='barrier'")["status"],"ACTIVE")
         self.assertEqual(migrated.integrity_check(),["ok"])
         self.assertEqual(migrated.query_all("PRAGMA foreign_key_check"),[])
@@ -159,7 +162,7 @@ class SQLiteTests(unittest.TestCase):
             self.assertIsNone(check.execute("SELECT name FROM sqlite_master WHERE name='partial_v12'").fetchone())
         finally:check.close()
         migrated=SQLiteRepository(self.path)
-        self.assertEqual(migrated.schema_version,14)
+        self.assertEqual(migrated.schema_version,15)
         self.assertIsNotNone(migrated.query_one("SELECT name FROM sqlite_master WHERE name='planning_validation_operations'"))
         migrated.close()
 
@@ -179,7 +182,7 @@ class SQLiteTests(unittest.TestCase):
             self.assertIsNone(check.execute("SELECT name FROM sqlite_master WHERE name='partial_v13'").fetchone())
         finally:check.close()
         migrated=SQLiteRepository(self.path)
-        self.assertEqual(migrated.schema_version,14)
+        self.assertEqual(migrated.schema_version,15)
         self.assertEqual(migrated.query_all("SELECT * FROM operational_incidents"),[])
         self.assertEqual(migrated.query_all("SELECT * FROM notification_outbox"),[])
         migrated.close()
@@ -199,6 +202,37 @@ class SQLiteTests(unittest.TestCase):
             self.assertIsNone(check.execute("SELECT name FROM sqlite_master WHERE name='partial_v14'").fetchone())
         finally:check.close()
         migrated=SQLiteRepository(self.path)
-        self.assertEqual(migrated.schema_version,14);self.assertEqual(migrated.query_all("SELECT * FROM temporal_event_holds"),[])
+        self.assertEqual(migrated.schema_version,15);self.assertEqual(migrated.query_all("SELECT * FROM temporal_event_holds"),[])
         self.assertEqual(migrated.query_all("SELECT * FROM temporal_diagnostics"),[]);migrated.close()
+
+    def test_migrates_v14_to_v15_without_inventing_runtime_results(self):
+        root=Path(__file__).parents[1]/"vibecoder"/"migrations";connection=sqlite3.connect(self.path)
+        try:
+            for name in ("0009_schema.sql","0010_unknown_recovery.sql","0011_scheduler_capacity.sql",
+                         "0012_plan_validation.sql","0013_incident_notifications.sql","0014_temporal_robustness.sql"):
+                connection.executescript((root/name).read_text(encoding="utf-8"))
+        finally:connection.close()
+        migrated=SQLiteRepository(self.path)
+        self.assertEqual(migrated.schema_version,15)
+        self.assertEqual(migrated.query_all("SELECT * FROM runtime_result_handoffs"),[])
+        self.assertEqual(migrated.query_all("SELECT * FROM workspace_restorations"),[])
+        self.assertEqual(migrated.query_all("PRAGMA foreign_key_check"),[])
+        migrated.close()
+
+    def test_interrupted_v15_migration_rolls_back_to_v14(self):
+        root=Path(__file__).parents[1]/"vibecoder"/"migrations";connection=sqlite3.connect(self.path)
+        try:
+            for name in ("0009_schema.sql","0010_unknown_recovery.sql","0011_scheduler_capacity.sql",
+                         "0012_plan_validation.sql","0013_incident_notifications.sql","0014_temporal_robustness.sql"):
+                connection.executescript((root/name).read_text(encoding="utf-8"))
+        finally:connection.close()
+        bad=Path(self.tmp.name)/"bad-v15.sql"
+        bad.write_text("BEGIN IMMEDIATE; CREATE TABLE partial_v15(id); SELECT * FROM absent; COMMIT;",encoding="utf-8")
+        with patch("vibecoder.sqlite.MIGRATION_14_15_FILE",bad):
+            with self.assertRaises(sqlite3.DatabaseError):SQLiteRepository(self.path)
+        check=sqlite3.connect(self.path)
+        try:
+            self.assertEqual(check.execute("SELECT schema_version FROM schema_metadata").fetchone()[0],14)
+            self.assertIsNone(check.execute("SELECT name FROM sqlite_master WHERE name='partial_v15'").fetchone())
+        finally:check.close()
 

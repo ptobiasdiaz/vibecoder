@@ -101,7 +101,7 @@ Debian definitiva `0.0.2-2`. No inicia 0.0.3.
 |---|---|---|
 | M09.0 | Auditoría DF02B-01–03, reproducción, seguridad acotada y diseño | Completado; sin cambios funcionales |
 | M09.1 | Symlinks y operaciones seguras/idempotentes de workspace | Completado offline y validado en Debian; aceptación integrada pendiente |
-| M09.2 | Clasificación por fases, handoff durable y recuperación | Pendiente |
+| M09.2 | Clasificación por fases, handoff durable y recuperación | Completado offline; schema v15, aceptación integrada pendiente |
 | M09.3 | Timeout, consulta e idempotencia del alta de workers | Pendiente |
 | M09.4 | Aceptación integrada, actualización y recuperación histórica | Pendiente |
 | M09.5 | Consolidación definitiva Debian 0.0.2-2 | Pendiente |

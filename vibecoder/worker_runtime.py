@@ -90,12 +90,16 @@ class PrivilegedWorkerLauncherClient:
 
     def invoke(self, spec: RuntimeLaunchSpec, request: Mapping[str, Any]) -> dict[str, Any]:
         spec.validate()
+        runtime_arguments=request.get("arguments",{})
+        handoff_context=(runtime_arguments.get("_vibecoder_handoff",{})
+                         if isinstance(runtime_arguments,Mapping) else {})
         payload = {"version": RUNTIME_PROTOCOL_VERSION, "request_id": request.get("request_id"),
             "worker_id": spec.worker_id, "operation": "launch", "arguments": {
                 "unix_user": spec.unix_user, "module": spec.module,
                 "storage_path": str(spec.storage_path),
                 "workspace_path": str(spec.workspace_path) if spec.workspace_path else None,
-                "timeout": spec.timeout, "runtime_request": dict(request)}}
+                "timeout": spec.timeout, "runtime_request": dict(request),
+                "handoff_context":dict(handoff_context)}}
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); connection.settimeout(self.timeout)
         try:
             connection.connect(str(self.socket_path)); connection.sendall(encode_runtime(payload))
@@ -114,6 +118,20 @@ class PrivilegedWorkerLauncherClient:
         result = response.get("result")
         if not isinstance(result, dict): raise OperationError("resultado launcher inválido")
         return result
+
+    def recover_handoffs(self) -> list[dict[str, Any]]:
+        result=self._exchange({"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),
+            "worker_id":"handoff","operation":"list_handoffs","arguments":{}})
+        values=result.get("handoffs",[])
+        if not isinstance(values,list) or not all(isinstance(item,dict) for item in values):
+            raise OperationError("inventario de handoffs inválido")
+        return values
+
+    def acknowledge_handoff(self, handoff_id: str, content_hash: str) -> bool:
+        result=self._exchange({"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),
+            "worker_id":"handoff","operation":"ack_handoff",
+            "arguments":{"handoff_id":handoff_id,"content_hash":content_hash}})
+        return bool(result.get("acknowledged"))
 
     def provision(self, worker_id: str) -> dict[str, Any]:
         payload={"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),"worker_id":worker_id,"operation":"provision","arguments":{}}

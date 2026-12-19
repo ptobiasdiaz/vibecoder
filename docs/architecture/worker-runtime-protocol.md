@@ -28,3 +28,13 @@ Execution intent is persisted before launch. Process crash, timeout or daemon
 restart produces `UNKNOWN`; a new inference is not started automatically.
 The same rule applies to an approval whose delivery was not confirmed.
 
+## Handoff de resultado (M09.2)
+
+En producción, la petición privilegiada de ejecución incluye una correlación
+interna de intento, ejecución, sesión, worker, workspace y lease/generación.
+Tras una respuesta runtime válida, el launcher publica un envelope v1 con
+SHA-256 antes de restaurar el workspace. `list_handoffs` y `ack_handoff` son
+operaciones cerradas entre daemon y launcher: el acuse solo se envía tras el
+commit SQLite. No contienen credenciales ni conceden al plugin acceso al
+spool.
+

@@ -41,7 +41,7 @@ de persistir. Un registro no acusado se conserva para reconciliación tras
 reinicio o pérdida de respuesta. Su retirada exige acuse durable; backup y
 restore preservan los registros importados y las barreras.
 
-## SQLite v15
+## SQLite v15 implementado
 
 M09.2 requiere una migración aditiva v14→v15 porque v14 solo conserva el
 resultado final de `provider_executions` y no puede representar por separado la
@@ -54,9 +54,15 @@ fase, el resultado original y restore. Se diseñan:
 - `workspace_restorations`: operación idempotente, workspace/ejecución,
   generación, estado, intento y diagnóstico.
 
-Los nombres finales se validarán en M09.2. La migración no reclasifica filas
+Los nombres finales se conservaron. La migración no reclasifica filas
 históricas, no inventa resultados y mantiene v9→…→v14→v15. Los registros v14
 afectados se descubren por evidencia explícita y quedan bloqueados si falta.
+
+El launcher expone inventario y acuse mediante su protocolo privilegiado. El
+daemon importa antes de ejecutar la recuperación genérica de reinicio. Los
+payloads contienen únicamente outcome, categoría, referencias protocolarias y
+resultado estructurado; no incluyen prompts, entornos, logs completos ni
+razonamiento privado.
 
 ## Recuperación
 

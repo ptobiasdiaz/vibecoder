@@ -98,9 +98,20 @@ class RecoveryService:
         handles = self.repository.query_all("""SELECT id,worker_id,availability,logical_status,created_generation,
             invalidated_at,invalidation_reason FROM native_session_handles WHERE agent_id=?
             AND (? IS NULL OR worker_id=?) ORDER BY created_at DESC""", (task["agent_id"], worker_id, worker_id))
+        handoff=self.repository.query_one("""SELECT id,format_version,execution_id,attempt_id,workspace_id,lease_id,
+            fencing_generation,confirmed_phase,runtime_outcome,provider_reference,content_hash,import_state,
+            captured_at,imported_at,acknowledged_at FROM runtime_result_handoffs WHERE execution_id=?""",
+            (execution_id,)) if execution_id else None
+        restoration=self.repository.query_one("""SELECT id,handoff_id,execution_id,workspace_id,generation,state,
+            attempt_count,error_category,started_at,completed_at,updated_at FROM workspace_restorations
+            WHERE execution_id=? ORDER BY generation DESC LIMIT 1""",(execution_id,)) if execution_id else None
+        phases=self.repository.query_all("""SELECT sequence,phase,evidence_state,category,observed_at
+            FROM execution_phase_evidence WHERE execution_id=? ORDER BY sequence""",(execution_id,)) if execution_id else []
         return {"attempt": attempt, "run": run, "execution": execution, "session": session,
                 "lease": lease, "worker": worker, "workspace": workspace,
-                "external_operations": external, "barriers": barriers, "handles": handles}
+                "external_operations": external, "barriers": barriers, "handles": handles,
+                "runtime_result_handoff":handoff,"workspace_restoration":restoration,
+                "execution_phases":phases}
 
     def _evidence(self, task: Mapping[str, Any], related: Mapping[str, Any]) -> list[Evidence]:
         execution, lease, worker = related["execution"], related["lease"], related["worker"]
@@ -208,6 +219,9 @@ class RecoveryService:
                 "execution": self._safe_execution(execution), "session": self._safe_session(session),
                 "lease": self._safe_lease(lease), "worker": related["worker"],
                 "workspace": self._safe_workspace(related["workspace"]), "handles": related["handles"],
+                "runtime_result_handoff":related["runtime_result_handoff"],
+                "workspace_restoration":related["workspace_restoration"],
+                "execution_phases":related["execution_phases"],
                 "capacity_wait": capacity_wait, "capacity_reservation": capacity_reservation,
                 "external_operations": related["external_operations"], "barriers": related["barriers"],
                 "evidence": [item.public() for item in evidence], "actions": actions,

@@ -69,7 +69,7 @@ class ClockDiagnosticTests(unittest.TestCase):
         before=self.clock.utc_now();after=before+timedelta(seconds=2);remote=before+timedelta(seconds=32)
         result=self.diag.observe_remote(remote,local_before=before,local_after=after)
         self.assertEqual(result["status"],"DEGRADED");self.assertEqual(result["uncertainty_seconds"],1)
-    def test_schema_is_v14(self):self.assertEqual(SCHEMA_VERSION,14)
+    def test_schema_is_v15(self):self.assertEqual(SCHEMA_VERSION,15)
 
 
 class MonotonicCapacityTests(IncidentNotificationTests):

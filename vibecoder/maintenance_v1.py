@@ -56,7 +56,10 @@ class MaintenanceService:
         return {"changed":True,"execution_id":execution_id,"lease_id":lease["id"],"outcome":"FAILED"}
 
     def create_backup(self, actor: str) -> dict[str,Any]:
-        self._require_quiescent();self._secure_root();bid=f"backup-{utc_now().replace(':','').replace('+','_')}-{uuid.uuid4().hex[:8]}";final=self.backup_root/bid
+        self._require_quiescent()
+        inventory=getattr(self.privileged_helper,"recover_handoffs",None) if self.privileged_helper else None
+        if inventory is not None and inventory():raise ConflictError("existen resultados de runtime pendientes de importar o acusar")
+        self._secure_root();bid=f"backup-{utc_now().replace(':','').replace('+','_')}-{uuid.uuid4().hex[:8]}";final=self.backup_root/bid
         journal=self._journal("BACKUP","STAGING");stage=Path(tempfile.mkdtemp(prefix=".backup-",dir=self.backup_root));os.chmod(stage,0o700)
         try:
             db=stage/"vibecoder.db";target=sqlite3.connect(db)

@@ -16,6 +16,9 @@ import shutil
 from pathlib import Path
 from typing import Any
 from .errors import OperationError
+from .execution_handoffs import (acknowledge_handoff, build_handoff,
+                                 list_handoffs, persist_handoff,
+                                 persist_restoration)
 from .runtime_protocol import MAX_RUNTIME_MESSAGE, RUNTIME_PROTOCOL_VERSION, decode_runtime, encode_runtime
 from .worker_runtime import RuntimeLaunchSpec, SystemdWorkerLauncher
 
@@ -103,7 +106,9 @@ def receive_frame(connection: socket.socket) -> bytes:
 def validate_request(value: dict[str, Any]) -> tuple[RuntimeLaunchSpec, dict[str, Any]]:
     if value.get("version") != RUNTIME_PROTOCOL_VERSION or value.get("operation") != "launch": raise ValueError("petición no válida")
     worker_id, args = value.get("worker_id"), value.get("arguments")
-    if not isinstance(worker_id, str) or not isinstance(args, dict) or set(args) != {"unix_user","module","storage_path","workspace_path","timeout","runtime_request"}:
+    required={"unix_user","module","storage_path","workspace_path","timeout","runtime_request"}
+    if (not isinstance(worker_id,str) or not isinstance(args,dict) or
+            frozenset(args) not in {frozenset(required),frozenset(required|{"handoff_context"})}):
         raise ValueError("argumentos no válidos")
     compact = worker_id.replace("-", "")
     if args["unix_user"] != "vibecoder-w-" + compact[:12]: raise ValueError("usuario no corresponde al worker")
@@ -116,6 +121,8 @@ def validate_request(value: dict[str, Any]) -> tuple[RuntimeLaunchSpec, dict[str
     if not 1 <= timeout <= 1800: raise ValueError("timeout fuera de rango")
     request = args["runtime_request"]
     if not isinstance(request, dict) or request.get("worker_id") != worker_id: raise ValueError("runtime request no correlacionada")
+    context=args.get("handoff_context",{})
+    if not isinstance(context,dict):raise ValueError("contexto de handoff no válido")
     spec = RuntimeLaunchSpec(worker_id, str(args["unix_user"]), str(args["module"]), storage, workspace, timeout)
     spec.validate(); return spec, request
 
@@ -387,6 +394,7 @@ def restore_workers(source: Path) -> dict[str, Any]:
 def _handle(connection: socket.socket, launcher: SystemdWorkerLauncher, allowed_uid: int) -> None:
     with connection:
         value: dict[str, Any] = {}
+        phase = "VALIDATION"
         try:
             peer = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
             _pid, uid, _gid = struct.unpack("3i", peer)
@@ -403,20 +411,41 @@ def _handle(connection: socket.socket, launcher: SystemdWorkerLauncher, allowed_
                 result=snapshot_workers(_maintenance_path(value["arguments"]["destination"],source=False))
             elif value.get("operation")=="restore_workers" and set(value.get("arguments",{}))=={"source"}:
                 result=restore_workers(_maintenance_path(value["arguments"]["source"],source=True))
+            elif value.get("operation")=="list_handoffs" and value.get("arguments")=={}:
+                result={"handoffs":list_handoffs()}
+            elif value.get("operation")=="ack_handoff" and set(value.get("arguments",{}))=={"handoff_id","content_hash"}:
+                result={"acknowledged":acknowledge_handoff(str(value["arguments"]["handoff_id"]),
+                    str(value["arguments"]["content_hash"]))}
             else:
                 spec, request = validate_request(value)
+                handoff_context=dict(value["arguments"].get("handoff_context",{}))
+                phase="WORKSPACE_PREPARE"
                 _active_launch(spec.worker_id,1)
                 try:
                     if spec.workspace_path:
                         _workspace_phase(lambda:prepare_workspace(spec.workspace_path,spec.unix_user),
                             "no se pudo preparar el workspace aislado","WORKSPACE_PREPARE_FAILED")
-                    try:
-                        result=_workspace_phase(lambda:launcher.invoke(spec, request),
-                            "no se pudo iniciar el runtime aislado","WORKER_LAUNCH_FAILED")
-                    finally:
-                        if spec.workspace_path:
+                    phase="LAUNCH_REQUESTED"
+                    result=_workspace_phase(lambda:launcher.invoke(spec, request),
+                        "no se pudo iniciar el runtime aislado","WORKER_LAUNCH_FAILED")
+                    phase="RUNTIME_COMPLETED"
+                    handoff=None
+                    if handoff_context:
+                        handoff=build_handoff(handoff_context,result)
+                        persist_handoff(handoff)
+                    phase="RESULT_CAPTURED"
+                    restoration={"state":"SUCCEEDED","generation":1}
+                    if spec.workspace_path:
+                        try:
                             _workspace_phase(lambda:restore_workspace(spec.workspace_path),
                                 "no se pudo restaurar el workspace aislado","WORKSPACE_RESTORE_FAILED")
+                        except OperationError as exc:
+                            restoration={"state":"FAILED","generation":1,
+                                "error_category":str(exc.details.get("category","WORKSPACE_RESTORE_FAILED"))}
+                    if handoff is not None:
+                        persist_restoration(str(handoff["id"]),str(handoff["content_hash"]),restoration)
+                        result={**result,"_vibecoder_handoff":handoff,
+                            "_vibecoder_workspace_restoration":restoration}
                 finally:
                     _active_launch(spec.worker_id,-1)
             response = {"version": RUNTIME_PROTOCOL_VERSION, "request_id": value.get("request_id"),
@@ -424,10 +453,9 @@ def _handle(connection: socket.socket, launcher: SystemdWorkerLauncher, allowed_
         except Exception as exc:
             category = getattr(exc, "details", {}).get("category") if hasattr(exc, "details") else None
             print(f"worker launcher: {type(exc).__name__}: category={category}", file=sys.stderr, flush=True)
-            # Validation happens before a worker process is started, so this
-            # category is safe to treat as a confirmed failure rather than an
-            # execution with an unknown provider-side effect.
-            if isinstance(exc, (ValueError, PermissionError)):
+            # Only request validation and authorization are confirmed before
+            # launch. Later ValueErrors must not erase phase evidence.
+            if isinstance(exc, PermissionError) or (isinstance(exc,ValueError) and phase=="VALIDATION"):
                 category = "PRELAUNCH_REJECTED"
             response = {"version": RUNTIME_PROTOCOL_VERSION, "request_id": value.get("request_id"),
                 "worker_id": value.get("worker_id"), "ok": False,

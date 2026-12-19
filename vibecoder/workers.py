@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import pwd
 import re
@@ -18,6 +19,7 @@ from .domain import (ExecutionOutcome, ExecutionState,
 from .errors import (ConflictError, InvalidTransition, NotFoundError,
                      OperationError, ValidationError,
                      WorkerUnavailableError)
+from .execution_handoffs import ExecutionHandoffStore
 from .github_identity import utc_now
 from .history import HistoryService
 from .hybrid_sessions import (AgentLeaseService, ContextReconstructor,
@@ -122,6 +124,7 @@ class WorkerService:
         self.executable_managers = dict(executable_managers or {})
         self._authentication_jobs: dict[str, concurrent.futures.Future[dict[str, Any]]] = {}
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="worker-auth")
+        self._recover_runtime_handoffs()
         self._recover_interrupted()
         self.progress_retirements()
 
@@ -222,6 +225,34 @@ class WorkerService:
             if sanitized != public:
                 self.repository.execute("UPDATE worker_authentication_operations SET public_json=?,updated_at=? WHERE id=?",
                     (json.dumps(sanitized), now, row["id"]))
+
+    def _recover_runtime_handoffs(self) -> None:
+        """Import launcher evidence before classifying interrupted executions."""
+        recover=getattr(self.launcher,"recover_handoffs",None)
+        if recover is None:return
+        try:records=recover()
+        except Exception:return
+        store=ExecutionHandoffStore(self.repository)
+        for record in records:
+            try:
+                envelope=record.get("handoff",record);restoration=record.get("restoration",{"state":"PENDING","generation":1})
+                store.import_record(envelope,restoration)
+                store.acknowledge(str(envelope["id"]),str(envelope["content_hash"]))
+                acknowledge=getattr(self.launcher,"acknowledge_handoff",None)
+                if acknowledge is not None:acknowledge(str(envelope["id"]),str(envelope["content_hash"]))
+            except Exception:
+                # Import conflicts and incomplete evidence remain observable in
+                # SQLite/spool; startup must not discard either side.
+                continue
+
+    def _record_execution_phase(self, execution_id: str, sequence: int, phase: str,
+                                state: str, category: str | None = None) -> None:
+        now=utc_now();digest=hashlib.sha256(json.dumps({"execution_id":execution_id,"sequence":sequence,
+            "phase":phase,"state":state,"category":category},sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        self.repository.execute("""INSERT OR IGNORE INTO execution_phase_evidence
+            (id,execution_id,sequence,phase,evidence_state,category,details_json,content_hash,observed_at)
+            VALUES(?,?,?,?,?,?,?, ?,?)""",(str(uuid.uuid5(uuid.NAMESPACE_URL,f"{execution_id}:{sequence}:{digest}")),
+            execution_id,sequence,phase,state,category,json.dumps({"category":category} if category else {},sort_keys=True),digest,now))
 
     def add(self, plugin_query: str, name: str | None, actor: str,
             *, configuration: Mapping[str, Any] | None = None,
@@ -744,6 +775,9 @@ class WorkerService:
                     worker_id=str(item["id"]))
                 AgentLeaseService(self.repository).bind_execution(lease_id, lease_token, generation, execution_id)
         try:
+            handoff_context={"execution_id":execution_id,"attempt_id":context.get("attempt_id"),
+                "session_id":session_id,"worker_id":str(item["id"]),"workspace_id":session.get("workspace_id"),
+                "lease_id":context.get("lease_id"),"fencing_generation":context.get("fencing_generation")}
             result = self.launcher.invoke(spec, runtime_request(spec, "execute", {"execution_id": execution_id,
                 "session_id": session_id, "session_reference": session["provider_reference"],
                 "instructions": instructions, "mode": mode, "approval_timeout": approval_timeout,
@@ -751,9 +785,20 @@ class WorkerService:
                 "expected_output_schema":dict(expected_output_schema) if expected_output_schema else None,
                 "history_turn_id": turn["id"],
                 "timeout": execution_timeout,
-                "runtime_config": item["configuration"]}))
-            outcome = ExecutionOutcome(str(result["outcome"]))
-            category = result.get("error_category")
+                "runtime_config": item["configuration"],"_vibecoder_handoff":handoff_context}))
+            handoff=result.pop("_vibecoder_handoff",None)
+            restoration=result.pop("_vibecoder_workspace_restoration",None)
+            if handoff is not None:
+                imported=ExecutionHandoffStore(self.repository).import_record(handoff,restoration)
+                acknowledge=getattr(self.launcher,"acknowledge_handoff",None)
+                if acknowledge is not None and acknowledge(str(imported["id"]),str(imported["content_hash"])):
+                    ExecutionHandoffStore(self.repository).acknowledge(str(imported["id"]),str(imported["content_hash"]))
+            if restoration and restoration.get("state")!="SUCCEEDED":
+                outcome=ExecutionOutcome.UNKNOWN
+                category=str(restoration.get("error_category") or "WORKSPACE_RESTORE_FAILED")
+            else:
+                outcome = ExecutionOutcome(str(result["outcome"]))
+                category = result.get("error_category")
             for index,event in enumerate(result.get("history_events",())):
                 if lease_authorization:
                     AgentLeaseService(self.repository).assert_fence(*lease_authorization,
@@ -771,8 +816,11 @@ class WorkerService:
                         deduplication_key=f"runtime:{index}:{event.get('provider_event_type','')}")
         except Exception as exc:
             category = (getattr(exc, "details", {}) or {}).get("category", type(exc).__name__)
-            outcome = (ExecutionOutcome.FAILED if category == "PRELAUNCH_REJECTED"
+            outcome = (ExecutionOutcome.FAILED if category in {"PRELAUNCH_REJECTED","WORKSPACE_PREPARE_FAILED"}
                        else ExecutionOutcome.UNKNOWN)
+            if category=="PRELAUNCH_REJECTED":self._record_execution_phase(execution_id,1,"VALIDATION","FAILED",category)
+            elif category=="WORKSPACE_PREPARE_FAILED":self._record_execution_phase(execution_id,1,"WORKSPACE_PREPARE","FAILED",category)
+            else:self._record_execution_phase(execution_id,1,"LAUNCH_REQUESTED","UNKNOWN",str(category))
             result = {}
         with self.repository.transaction():
             if lease_authorization:

@@ -34,6 +34,11 @@
 - **Corrección prevista:** M09.1 conservará el texto de los enlaces y cambiará
   únicamente el enlace, nunca su destino, mediante un recorrido confinado y
   sin seguimiento.
+- **Corrección implementada en M09.1:** recorrido común relativo a descriptores,
+  raíz/directorios con `O_NOFOLLOW`, symlinks fijados con `O_PATH` y
+  `fchownat(AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW)`, tipos permitidos cerrados y
+  operación repetible. Dos `venv` reales fueron preparados/restaurados en
+  Debian sin modificar sus destinos. Aceptación integrada pendiente de M09.4.
 
 ## DF02B-03 — Fallo post-runtime clasificado como prelaunch
 
@@ -50,6 +55,9 @@
 - **Corrección prevista:** M09.2 separará fase, resultado del runtime, resultado
   de restauración, entrega y resultado final de tarea, con handoff durable e
   importación idempotente.
+- **Estado tras M09.1:** un fallo de política de workspace conserva ya
+  `WORKSPACE_PREPARE_FAILED`/`WORKSPACE_RESTORE_FAILED`, pero todavía puede
+  perder el resultado runtime; DF02B-03 permanece abierto hasta M09.2.
 
 ## Ejecución histórica `issue1-t1`
 

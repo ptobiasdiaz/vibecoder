@@ -40,3 +40,13 @@ privilegiada, pero un proceso del UID podría cambiar componentes si siguiera
 vivo. El diseño exige ausencia de procesos/unidades capaces de mutar para una
 recuperación administrativa y un recorrido relativo a descriptores que rechace
 cambios de `(st_dev, st_ino, type)` observados durante la operación.
+
+## Implementación M09.1
+
+La transferencia dejó de usar `os.walk`, `Path.resolve`, `stat/chown/chmod` por
+ruta. `_transfer_workspace()` abre la raíz, y
+`_transfer_workspace_directory()` recorre nombres relativos a descriptores. Un
+descriptor `O_PATH|O_NOFOLLOW` fija cada symlink antes de `fchownat`; archivos y
+directorios se mutan por su descriptor abierto. La interfaz pública conserva
+sus argumentos y añade únicamente `workspace_root` keyword-only como seam de
+prueba; producción usa la raíz fija original.

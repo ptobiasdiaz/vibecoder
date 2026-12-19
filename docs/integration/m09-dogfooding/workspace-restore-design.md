@@ -31,12 +31,16 @@ forma segura si falta una primitiva necesaria.
 
 ## Restauraciones parciales
 
-La operación tendrá una identidad correlacionada con ejecución y workspace,
-estado `PENDING/RUNNING/SUCCEEDED/FAILED` y fase/diagnóstico redactados. Será
-idempotente: repetirla vuelve a aplicar el estado final deseado a todo el árbol,
-sin depender de qué prefijo se modificó antes. Nunca se reanuda una ejecución
-del proveedor. Antes de consolidar se exige restore `SUCCEEDED` y se vuelve a
-validar Git y fencing.
+M09.1 implementa la parte filesystem de forma idempotente: repetirla vuelve a
+aplicar el estado final deseado a todo el árbol, sin depender de qué prefijo se
+modificó antes. Nunca elimina el workspace ni reanuda una ejecución del
+proveedor. La identidad/estado durable de la operación y la exigencia de restore
+`SUCCEEDED` antes de consolidar pertenecen a M09.2.
+
+La implementación usa `fchownat` con `AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW` sobre
+un descriptor `O_PATH|O_NOFOLLOW`; es la concreción Linux/Debian de la política
+aprobada y evita resolver destinos. En plataformas sin `O_PATH` falla de forma
+segura.
 
 ## Matriz de pruebas M09.1
 
@@ -47,6 +51,6 @@ directorio, componentes intermedios, hardlinks, archivos especiales, cruces de
 dispositivo cuando el entorno lo permita y fallos parciales. Contenido, dueño,
 modo, dispositivo e inode de cada centinela externo deben permanecer idénticos.
 
-La prueba de hardlinks/archivos especiales iniciada durante M09.0 quedó limitada
-por los controles del entorno de ejecución antes de producir evidencia; no se
-declara superada y permanece como requisito de M09.1.
+M09.1 cubre offline hardlinks y FIFO con centinela, además de la matriz de
+symlinks y `venv`; cruces de montaje y sustituciones concurrentes inyectadas
+permanecen como evidencia integrada pendiente de M09.4.

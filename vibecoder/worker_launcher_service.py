@@ -1,6 +1,7 @@
 """Root-owned, fixed-policy systemd worker launcher service."""
 from __future__ import annotations
 import argparse
+import ctypes
 import grp
 import os
 import socket
@@ -23,6 +24,26 @@ _WORKER_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 _DEPROVISION_LOCK = threading.Lock()
 _ACTIVE_LAUNCHES_LOCK = threading.Lock()
 _ACTIVE_LAUNCHES: dict[str,int] = {}
+_WORKSPACE_ROOT = Path("/var/lib/vibecoder/workspaces")
+
+
+class WorkspaceTransferError(ValueError):
+    """A workspace tree cannot be transferred without leaving its boundary."""
+
+
+_AT_EMPTY_PATH = 0x1000
+_AT_SYMLINK_NOFOLLOW = 0x100
+
+
+def _fchown_pinned_symlink(link_fd: int, uid: int, gid: int) -> None:
+    """Change ownership of the already-open symlink, never its destination."""
+    libc=ctypes.CDLL(None,use_errno=True)
+    function=libc.fchownat
+    function.argtypes=(ctypes.c_int,ctypes.c_char_p,ctypes.c_uint,ctypes.c_uint,ctypes.c_int)
+    function.restype=ctypes.c_int
+    if function(link_fd,b"",uid,gid,_AT_EMPTY_PATH|_AT_SYMLINK_NOFOLLOW)==-1:
+        value=ctypes.get_errno()
+        raise OSError(value,os.strerror(value))
 
 
 def _active_launch(worker_id: str, delta: int) -> None:
@@ -101,6 +122,8 @@ def validate_request(value: dict[str, Any]) -> tuple[RuntimeLaunchSpec, dict[str
 def _workspace_phase(operation, message: str, category: str):
     """Classify local launcher failures without exposing paths or content."""
     try:return operation()
+    except WorkspaceTransferError as exc:
+        raise OperationError(message,details={"category":category,"reason":"UNSAFE_WORKSPACE_ENTRY"}) from exc
     except OSError as exc:
         raise OperationError(message,details={"category":category,"errno":exc.errno}) from exc
 
@@ -218,34 +241,83 @@ def _deprovision_worker_locked(worker_id: str, unix_user: str, storage_path: str
         if deleted.returncode:raise RuntimeError("no se pudo eliminar el grupo exclusivo del worker")
     return {"already_absent":False,"units_stopped":len(names),"storage_removed":True,"user_removed":True,"group_removed":group is not None,"remote_credentials_revoked":False}
 
-def prepare_workspace(path: Path, unix_user: str) -> None:
-    account=pwd.getpwnam(unix_user);root=Path("/var/lib/vibecoder/workspaces")
-    if path.parent!=root or path.is_symlink() or not path.is_dir():raise ValueError("workspace inseguro")
-    for current,dirs,files in os.walk(path,followlinks=False):
-        current_path=Path(current)
-        for name in dirs+files:
-            candidate=current_path/name
-            if candidate.is_symlink():
-                try:candidate.resolve(strict=False).relative_to(path)
-                except ValueError as exc:raise ValueError("symlink fuera del workspace") from exc
-                os.lchown(candidate,account.pw_uid,account.pw_gid)
-        os.chown(current_path,account.pw_uid,account.pw_gid)
-        for name in files:
-            candidate=current_path/name
-            if candidate.is_symlink():continue
-            mode=stat.S_IMODE(candidate.stat().st_mode)&0o700;os.chown(candidate,account.pw_uid,account.pw_gid);os.chmod(candidate,mode or 0o600)
+def _transfer_workspace_directory(directory_fd: int, uid: int, gid: int, root_device: int) -> None:
+    """Transfer one opened tree without resolving or following symlinks."""
+    for name in sorted(os.listdir(directory_fd)):
+        before=os.stat(name,dir_fd=directory_fd,follow_symlinks=False)
+        if stat.S_ISLNK(before.st_mode):
+            if not hasattr(os,"O_PATH"):
+                raise WorkspaceTransferError("la plataforma no permite fijar enlaces simbólicos")
+            link_fd=os.open(name,os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=directory_fd)
+            try:
+                opened=os.fstat(link_fd)
+                if (opened.st_dev,opened.st_ino,stat.S_IFMT(opened.st_mode)) != \
+                        (before.st_dev,before.st_ino,stat.S_IFMT(before.st_mode)):
+                    raise WorkspaceTransferError("el workspace cambió durante la transferencia")
+                _fchown_pinned_symlink(link_fd,uid,gid)
+            finally:os.close(link_fd)
+            try:after=os.stat(name,dir_fd=directory_fd,follow_symlinks=False)
+            except FileNotFoundError as exc:
+                raise WorkspaceTransferError("el workspace cambió durante la transferencia") from exc
+            if (after.st_dev,after.st_ino,stat.S_IFMT(after.st_mode)) != \
+                    (before.st_dev,before.st_ino,stat.S_IFMT(before.st_mode)):
+                raise WorkspaceTransferError("el workspace cambió durante la transferencia")
+            continue
+        if before.st_dev != root_device:
+            raise WorkspaceTransferError("el workspace contiene otro sistema de archivos")
+        if stat.S_ISDIR(before.st_mode):
+            flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+            child_fd=os.open(name,flags,dir_fd=directory_fd)
+            try:
+                opened=os.fstat(child_fd)
+                if (opened.st_dev,opened.st_ino,stat.S_IFMT(opened.st_mode)) != \
+                        (before.st_dev,before.st_ino,stat.S_IFMT(before.st_mode)):
+                    raise WorkspaceTransferError("el workspace cambió durante la transferencia")
+                _transfer_workspace_directory(child_fd,uid,gid,root_device)
+            finally:os.close(child_fd)
+            continue
+        if not stat.S_ISREG(before.st_mode):
+            raise WorkspaceTransferError("el workspace contiene un tipo de archivo no permitido")
+        if before.st_nlink != 1:
+            raise WorkspaceTransferError("el workspace contiene un enlace duro no confinado")
+        file_fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=directory_fd)
+        try:
+            opened=os.fstat(file_fd)
+            if ((opened.st_dev,opened.st_ino,stat.S_IFMT(opened.st_mode),opened.st_nlink) !=
+                    (before.st_dev,before.st_ino,stat.S_IFMT(before.st_mode),before.st_nlink)):
+                raise WorkspaceTransferError("el workspace cambió durante la transferencia")
+            mode=stat.S_IMODE(opened.st_mode)&0o700
+            os.fchown(file_fd,uid,gid);os.fchmod(file_fd,mode or 0o600)
+        finally:os.close(file_fd)
+    os.fchown(directory_fd,uid,gid);os.fchmod(directory_fd,0o700)
 
-def restore_workspace(path: Path) -> None:
+
+def _transfer_workspace(path: Path, uid: int, gid: int, *, workspace_root: Path = _WORKSPACE_ROOT) -> None:
+    path=Path(path);root=Path(workspace_root)
+    if path.parent!=root or not path.name:
+        raise WorkspaceTransferError("workspace fuera del área gestionada")
+    try:before=path.lstat()
+    except OSError:raise
+    if not stat.S_ISDIR(before.st_mode) or stat.S_ISLNK(before.st_mode):
+        raise WorkspaceTransferError("raíz de workspace insegura")
+    descriptor=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        opened=os.fstat(descriptor)
+        if (opened.st_dev,opened.st_ino,stat.S_IFMT(opened.st_mode)) != \
+                (before.st_dev,before.st_ino,stat.S_IFMT(before.st_mode)):
+            raise WorkspaceTransferError("la raíz del workspace cambió")
+        _transfer_workspace_directory(descriptor,uid,gid,opened.st_dev)
+    finally:os.close(descriptor)
+
+
+def prepare_workspace(path: Path, unix_user: str, *, workspace_root: Path = _WORKSPACE_ROOT) -> None:
+    account=pwd.getpwnam(unix_user)
+    _transfer_workspace(path,account.pw_uid,account.pw_gid,workspace_root=workspace_root)
+
+
+def restore_workspace(path: Path, *, workspace_root: Path = _WORKSPACE_ROOT) -> None:
     account=pwd.getpwnam("vibecoder")
-    for current,dirs,files in os.walk(path,followlinks=False):
-        current_path=Path(current);os.chown(current_path,account.pw_uid,account.pw_gid);os.chmod(current_path,0o700)
-        for name in files:
-            candidate=current_path/name
-            if candidate.is_symlink():
-                try:candidate.resolve(strict=False).relative_to(path)
-                except ValueError as exc:raise ValueError("symlink fuera del workspace") from exc
-                os.lchown(candidate,account.pw_uid,account.pw_gid);continue
-            mode=stat.S_IMODE(candidate.stat().st_mode)&0o700;os.chown(candidate,account.pw_uid,account.pw_gid);os.chmod(candidate,mode or 0o600)
+    _transfer_workspace(path,account.pw_uid,account.pw_gid,workspace_root=workspace_root)
 
 def _maintenance_path(value: object, *, source: bool) -> Path:
     path=Path(str(value))

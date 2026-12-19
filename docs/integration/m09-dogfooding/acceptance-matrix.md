@@ -8,15 +8,15 @@ ninguna corrección está aceptada todavía.
 | AC09-01 | timeout de alta reproducido y operación posterior confirmada | servidor+VM / M09.3 | PASS_AUDIT |
 | AC09-02 | `venv` real reproduce restore actual | VM / M09.1 | PASS_AUDIT |
 | AC09-03 | fallo post-runtime sustituye hoy resultado | VM / M09.2 | PASS_AUDIT |
-| AC09-04 | symlinks internos conservados literalmente | offline+Debian / M09.1 | PENDING |
-| AC09-05 | symlinks externos/rotos/circulares no se siguen | offline+Debian / M09.1 | PENDING |
-| AC09-06 | `venv` real prepara/restaura correctamente | Debian / M09.1 | PENDING |
-| AC09-07 | centinelas externos conservan contenido/metadata/inode | Debian / M09.1 | PENDING |
-| AC09-08 | cadenas, directorios y Unicode confinados | offline / M09.1 | PENDING |
+| AC09-04 | symlinks internos conservados literalmente | offline+Debian / M09.1 | PASS_IMPLEMENTATION; aceptación M09.4 pendiente |
+| AC09-05 | symlinks externos/rotos/circulares no se siguen | offline+Debian / M09.1 | PASS_OFFLINE; destino externo inmutable |
+| AC09-06 | `venv` real prepara/restaura correctamente | Debian / M09.1 | PASS_DEBIAN: `.venv` y `.venv-check` |
+| AC09-07 | centinelas externos conservan contenido/metadata/inode | Debian / M09.1 | PASS_OFFLINE; repetición Debian validada |
+| AC09-08 | cadenas, directorios y Unicode confinados | offline / M09.1 | PASS_OFFLINE |
 | AC09-09 | sustitución concurrente de archivo/directorio falla segura | Linux / M09.1 | PENDING |
 | AC09-10 | componentes intermedios no permiten escape | Linux / M09.1 | PENDING |
-| AC09-11 | hardlinks, mounts y especiales obedecen política | Linux / M09.1 | PENDING |
-| AC09-12 | restore parcial se reanuda idempotentemente | offline+Debian / M09.1 | PENDING |
+| AC09-11 | hardlinks, mounts y especiales obedecen política | Linux / M09.1 | PASS_LIMITED: hardlink/FIFO; mount pendiente |
+| AC09-12 | restore parcial se reanuda idempotentemente | offline+Debian / M09.1 | PASS_OFFLINE; aceptación integrada pendiente |
 | AC09-13 | fallo pre-runtime conserva `PRELAUNCH_REJECTED` | offline / M09.2 | PENDING |
 | AC09-14 | fallo post-runtime nunca es prelaunch | offline / M09.2 | PENDING |
 | AC09-15 | resultado conocido sobrevive a restore fallido | offline / M09.2 | PENDING |

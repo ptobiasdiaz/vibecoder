@@ -141,10 +141,33 @@ vibecoder backup verify|restore BACKUP_ID [--json]
 `backup restore` amplían automáticamente el timeout. `pause` no detiene los
 servicios ni elimina barreras: solo impide trabajo nuevo.
 
+`worker add` aplica por defecto un timeout específico de 240 segundos (el resto
+de operaciones conserva 15 segundos). `--timeout` lo sustituye explícitamente.
+Una pérdida de respuesta con `--name` provoca una consulta acotada de la misma
+operación durable; repetir exactamente el comando también la consulta y no
+crea otro worker.
+
+Estados y códigos de salida de `worker add`:
+
+| Resultado | Código | Significado |
+|---|---:|---|
+| worker devuelto / `SUCCEEDED` | 0 | éxito confirmado |
+| `FAILED` | 5 | fallo confirmado |
+| `PENDING` | 6 | el daemon aún procesa el alta |
+| `UNKNOWN` | 6 | resultado no confirmado; requiere consulta/reconciliación |
+| daemon inaccesible antes de entregar | 3 | no se confirmó la entrega |
+| solicitud inválida/incompatible | 2/5 | error local o conflicto remoto confirmado |
+
+En salida humana, `PENDING` y `UNKNOWN` incluyen la identidad de operación y
+recomiendan repetir el mismo comando. En JSON se conservan
+`registration_operation.id`, `status`, `phase`, `error_category` y fechas. Un
+nombre retirado permanece reservado y parámetros distintos para el mismo
+nombre se rechazan.
+
 Una referencia `issue25-t4` solo es inequívoca si existe un único candidato en
 los proyectos registrados. Ante colisión se rechaza la resolución; use el UUID
 que muestra `workflow status --json`.
-# Recuperación administrativa de UNKNOWN (introducida en schema v10; runtime actual v14)
+# Recuperación administrativa de UNKNOWN (introducida en schema v10; runtime actual v15)
 
 ```bash
 sudo vibecoder task inspect TASK

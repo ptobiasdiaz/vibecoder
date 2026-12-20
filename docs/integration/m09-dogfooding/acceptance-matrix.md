@@ -27,9 +27,9 @@ ninguna corrección está aceptada todavía.
 | AC09-20 | fencing/resultados tardíos siguen protegidos | offline / M09.2 | PASS_OFFLINE |
 | AC09-21 | efectos externos ambiguos bloquean recuperación | offline / M09.2 | PENDING |
 | AC09-22 | históricos no se reclasifican automáticamente | migration / M09.2 | PASS_OFFLINE |
-| AC09-23 | alta >15 s comunica éxito confirmado | Debian / M09.3 | PENDING |
-| AC09-24 | desconexión consulta resultado sin duplicar worker | offline+Debian / M09.3 | PENDING |
-| AC09-25 | alta fallida mantiene código/diagnóstico correctos | offline / M09.3 | PENDING |
+| AC09-23 | alta >15 s comunica éxito confirmado | Debian / M09.3 | PASS_OFFLINE: timeout específico simulado; Debian M09.4 pendiente |
+| AC09-24 | desconexión consulta resultado sin duplicar worker | offline+Debian / M09.3 | PASS_OFFLINE: protocolo, consulta y repetición; Debian pendiente |
+| AC09-25 | alta fallida mantiene código/diagnóstico correctos | offline / M09.3 | PASS_OFFLINE |
 | AC09-26 | actualización 0.0.2-1 conserva datos/workspaces | Debian / M09.4 | PENDING |
 | AC09-27 | backup/restore preserva handoffs y barreras | Debian / M09.4 | PENDING |
 | AC09-28 | tarea nueva con `venv` llega a PR sin regresión | servidor/GitHub / M09.4 | PENDING |

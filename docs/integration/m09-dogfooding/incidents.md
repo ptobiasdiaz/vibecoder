@@ -13,9 +13,12 @@
 - **Limitación de evidencia:** la operación no conserva tiempos por subfase, de
   modo que no puede atribuirse con certeza el tramo lento a detección,
   verificación, instalación, provisión o probe.
-- **Corrección prevista:** M09.3 reutilizará la operación durable, ampliará la
-  espera específica según el contrato real y permitirá consultar el resultado
-  tras una pérdida de comunicación, sin crear un segundo subsistema de jobs.
+- **Corrección implementada en M09.3:** identidad durable por solicitud,
+  repetición idempotente, consulta `worker.registration-status`, timeout
+  específico de 240 s y código 6 para resultado pendiente/no confirmado. Una
+  desconexión no revierte ni repite el alta; reinicios inciertos conservan
+  `RECONCILIATION_REQUIRED`. SQLite permanece en v15. Aceptación Debian real
+  pendiente de M09.4.
 
 ## DF02B-02 — Restore incompatible con symlinks de `venv`
 

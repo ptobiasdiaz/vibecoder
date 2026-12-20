@@ -22,6 +22,11 @@ class MemoryConnection:
     def sendall(self, data): self.outgoing.extend(data)
 
 
+class DisconnectedResponseConnection(MemoryConnection):
+    def sendall(self, data):
+        raise BrokenPipeError("cliente desconectado")
+
+
 class FakeServer:
     request_timeout = 0.1
     max_message_size = 1024
@@ -66,4 +71,24 @@ class RequestHandlerTests(unittest.TestCase):
         denied = self.invoke({"version": 1, "request_id": "x", "operation": "pause", "arguments": {}},
                              peer=PeerIdentity(2, 1000, 1000))
         self.assertEqual(denied["error"]["code"], "FORBIDDEN")
+
+    def test_client_disconnect_does_not_undo_durable_business_result(self):
+        repository = self.db
+
+        class DurableRegistrationService:
+            def dispatch(self, operation, arguments, peer):
+                self.operation = operation
+                repository.execute("INSERT INTO worker_registration_operations VALUES"
+                                   "('durable-op',NULL,'worker-add:slow:digest','COMPLETED',"
+                                   "'SUCCEEDED',NULL,'now','now')")
+                return {"status": "READY"}
+
+        service = DurableRegistrationService()
+        request = {"version": 1, "request_id": "lost-response", "operation": "worker.add",
+                   "arguments": {"plugin": "fake", "name": "slow"}}
+        connection = DisconnectedResponseConnection(encode_frame(request, max_size=1024))
+        ControlRequestHandler(connection, None, FakeServer(service, self.peer))
+        row = self.db.query_one("SELECT status FROM worker_registration_operations WHERE id='durable-op'")
+        self.assertEqual(row["status"], "SUCCEEDED")
+        self.assertEqual(service.operation, "worker.add")
 

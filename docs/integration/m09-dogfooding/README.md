@@ -10,6 +10,7 @@ hasta sus hitos de implementación y la campaña integrada M09.4.
 - [Restauración segura](workspace-restore-design.md)
 - [Fases, resultados y recuperación](execution-result-design.md)
 - [Timeout de alta de workers](worker-registration-timeout-audit.md)
+- [M09.3](../../milestones/M09.3.md)
 - [ADR-0035](../../decisions/ADR-0035-durable-runtime-result-handoff.md)
 
 La evidencia del servidor de trabajo se limita a hechos técnicos redactados. No

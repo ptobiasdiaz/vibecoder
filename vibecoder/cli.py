@@ -21,9 +21,18 @@ from .control_protocol import (
 from .daemon import DEFAULT_SOCKET
 from .git_local import LocalGitInspector
 
+DEFAULT_ADMIN_TIMEOUT = 15.0
+WORKER_ADD_TIMEOUT = 240.0
+
 
 class DaemonUnavailable(RuntimeError):
     pass
+
+
+class OperationResultUnconfirmed(RuntimeError):
+    def __init__(self, operation: str, request_id: str, reason: BaseException):
+        self.operation, self.request_id = operation, request_id
+        super().__init__(f"resultado no confirmado para {operation}: {reason}")
 
 
 class DaemonPermissionDenied(RuntimeError):
@@ -48,8 +57,10 @@ class ControlClient:
         request_id = str(uuid.uuid4())
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         connection.settimeout(self.timeout)
+        submitted = False
         try:
             connection.connect(str(self.socket_path))
+            submitted = True
             send_frame(connection, {"version": PROTOCOL_VERSION, "request_id": request_id,
                 "operation": operation, "arguments": dict(arguments or {})},
                 max_size=self.max_message_size)
@@ -58,7 +69,9 @@ class ControlClient:
             raise DaemonPermissionDenied(
                 "acceso denegado al socket; solicite pertenencia a vibecoder-admin "
                 "con: sudo usermod -aG vibecoder-admin \"$USER\" y vuelva a iniciar sesión") from exc
-        except (FileNotFoundError, ConnectionRefusedError, socket.timeout, EOFError, OSError) as exc:
+        except (socket.timeout, EOFError, OSError) as exc:
+            if submitted and operation == "worker.add":
+                raise OperationResultUnconfirmed(operation, request_id, exc) from exc
             raise DaemonUnavailable(f"daemon no disponible en {self.socket_path}: {exc}") from exc
         finally:
             connection.close()
@@ -93,7 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--socket", type=Path,
                         default=Path(os.environ.get("VIBECODER_SOCKET", DEFAULT_SOCKET)))
-    parser.add_argument("--timeout", type=float, default=15.0)
+    parser.add_argument("--timeout", type=float)
     commands = parser.add_subparsers(dest="command", required=True)
     for name, help_text in (("status", "muestra el estado operativo"),
                             ("doctor", "diagnostica daemon y persistencia")):
@@ -290,6 +303,16 @@ def _print_worker(args: argparse.Namespace, result: Mapping[str, Any]) -> None:
     items = result["workers"] if args.worker_args == ["list"] else [result]
     if not items: print("No hay workers configurados")
     for item in items:
+        registration = item.get("registration_operation")
+        if registration and registration.get("status") in {"PENDING", "UNKNOWN", "FAILED"}:
+            print(f"Alta de worker {item['name']}: {registration['status']}")
+            print(f"  Operación: {registration['id']}")
+            print(f"  Fase: {registration['phase']}")
+            if registration.get("error_category"):
+                print(f"  Diagnóstico: {registration['error_category']}")
+            if registration["status"] in {"PENDING", "UNKNOWN"}:
+                print("  El daemon puede continuar la operación; repita el mismo comando para consultar el resultado.")
+            continue
         if args.long_output or args.worker_args != ["list"]:
             print(f"{item['name']}  {item['id']}  {item['plugin_id']}@{item['plugin_version']}  {item['status']}")
             print(f"  Estado administrativo: {item.get('administrative_state', 'ACTIVE')}")
@@ -407,7 +430,7 @@ def _print_agent(args: argparse.Namespace, result: Mapping[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    client = ControlClient(args.socket, timeout=args.timeout)
+    client = ControlClient(args.socket, timeout=(DEFAULT_ADMIN_TIMEOUT if args.timeout is None else args.timeout))
     try:
         operation = args.command
         arguments = None
@@ -430,6 +453,8 @@ def main(argv: list[str] | None = None) -> int:
             operation, arguments = _plugin_request(args)
         elif args.command == "worker":
             operation, arguments = _worker_request(args)
+            if operation == "worker.add" and args.timeout is None:
+                client.timeout = WORKER_ADD_TIMEOUT
         elif args.command == "agent":
             operation, arguments = _agent_request(args)
         elif args.command in {"workflow","job","maintenance","backup","plan","task","attempt","session","recovery","incident","notification","clock"}:
@@ -448,7 +473,27 @@ def main(argv: list[str] | None = None) -> int:
                 if input("Escriba INVALIDAR SESION para confirmar: ").strip()!="INVALIDAR SESION":raise RuntimeError("resolución cancelada")
             if operation in {"backup.create", "backup.restore"}:
                 client.timeout = max(client.timeout, 1810.0)
-        result = client.request(operation, arguments)
+        try:
+            result = client.request(operation, arguments)
+        except OperationResultUnconfirmed:
+            if operation != "worker.add":
+                raise
+            name = arguments.get("name") if arguments else None
+            if name is None:
+                result = {"name": "(automático)", "status": "UNKNOWN", "changed": False,
+                          "registration_operation": {"id": "no disponible", "status": "UNKNOWN",
+                              "phase": "RESULT_UNCONFIRMED", "error_category": "COMMUNICATION_LOST"}}
+            else:
+                status_client = ControlClient(args.socket, timeout=DEFAULT_ADMIN_TIMEOUT)
+                try:
+                    result = status_client.request("worker.registration-status", {
+                        "plugin": arguments["plugin"], "name": name,
+                        "approval_policy": arguments.get("approval_policy")})
+                except (OperationResultUnconfirmed, DaemonUnavailable, RemoteError):
+                    result = {"name": name, "plugin_id": arguments["plugin"], "status": "UNKNOWN",
+                              "changed": False, "registration_operation": {
+                                  "id": "no disponible", "status": "UNKNOWN",
+                                  "phase": "RESULT_UNCONFIRMED", "error_category": "COMMUNICATION_LOST"}}
         if args.command=="agent" and args.agent_args[0]=="history" and args.all_history:
             turns=list(result["turns"]); conversations={x["id"]:x for x in result["conversations"]}; snapshot=result["max_cursor"]
             while result.get("has_more"):
@@ -493,7 +538,9 @@ def main(argv: list[str] | None = None) -> int:
             print("Pausa administrativa activa" if result["changed"] else "La pausa ya estaba activa")
         else:
             print("Pausa administrativa desactivada" if result["changed"] else "No había una pausa activa")
-        if isinstance(result, Mapping) and (result.get("status") == "REJECTED" or result.get("result") == "UNCHANGED_UNKNOWN"):
+        if isinstance(result, Mapping) and result.get("status") == "FAILED" and operation == "worker.add":
+            return 5
+        if isinstance(result, Mapping) and (result.get("status") in {"PENDING", "UNKNOWN", "REJECTED"} or result.get("result") == "UNCHANGED_UNKNOWN"):
             return 6
         return 0
     except DaemonPermissionDenied as exc:

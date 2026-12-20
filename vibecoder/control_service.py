@@ -58,7 +58,7 @@ class LocalAuthorizer:
 class ControlService:
     READ_OPERATIONS = frozenset({"status", "doctor", "github.status", "project.list",
                                  "project.status", "project.users", "plugin.list", "plugin.show",
-                                 "worker.list", "worker.status", "approval.list", "approval.show",
+                                 "worker.list", "worker.status", "worker.registration-status", "approval.list", "approval.show",
                                  "workflow.status", "job.list", "maintenance.status", "maintenance.check",
                                  "attempt.list", "backup.list", "backup.verify",
                                  "agent.list", "agent.show", "agent.history",
@@ -114,8 +114,9 @@ class ControlService:
                 raise ValueError(f"argumentos de {operation} no válidos")
         elif operation == "plugin.show":
             if set(arguments) != {"plugin"} or not isinstance(arguments.get("plugin"), str): raise ValueError("plugin.show requiere plugin")
-        elif operation == "worker.add":
-            if set(arguments) not in ({"plugin", "name"}, {"plugin", "name", "approval_policy"}) or not isinstance(arguments.get("plugin"), str) or (arguments["name"] is not None and not isinstance(arguments["name"], str)) or (arguments.get("approval_policy") is not None and not isinstance(arguments["approval_policy"], str)): raise ValueError("argumentos de worker.add no válidos")
+        elif operation in {"worker.add", "worker.registration-status"}:
+            if set(arguments) not in ({"plugin", "name"}, {"plugin", "name", "approval_policy"}) or not isinstance(arguments.get("plugin"), str) or (arguments["name"] is not None and not isinstance(arguments["name"], str)) or (arguments.get("approval_policy") is not None and not isinstance(arguments["approval_policy"], str)): raise ValueError(f"argumentos de {operation} no válidos")
+            if operation == "worker.registration-status" and arguments["name"] is None: raise ValueError("worker.registration-status requiere name")
         elif operation == "worker.set-policy":
             if set(arguments) != {"worker", "approval_policy"} or not all(isinstance(arguments.get(x), str) for x in ("worker", "approval_policy")): raise ValueError("worker.set-policy requiere worker y approval_policy")
         elif operation in {"worker.status", "worker.remove", "worker.enable", "worker.disable", "worker.login", "worker.logout", "worker.verify"}:
@@ -211,6 +212,9 @@ class ControlService:
             if self.workers is None: raise ValueError("subsistema de workers no disponible")
             if operation == "worker.list": return {"workers": self.workers.list()}
             if operation == "worker.status": return self.workers.get(str(arguments["worker"]))
+            if operation == "worker.registration-status": return self.workers.registration_status(
+                str(arguments["plugin"]), str(arguments["name"]),
+                approval_policy=arguments.get("approval_policy"))
             if operation == "worker.add": return self.workers.add(str(arguments["plugin"]), arguments["name"], peer.actor, approval_policy=arguments.get("approval_policy"))
             if operation == "worker.remove": return self.workers.remove(str(arguments["worker"]), peer.actor)
             if operation == "worker.set-policy": return self.workers.set_approval_policy(str(arguments["worker"]), str(arguments["approval_policy"]), peer.actor)

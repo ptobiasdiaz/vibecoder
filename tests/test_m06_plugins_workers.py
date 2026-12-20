@@ -103,8 +103,9 @@ class PluginWorkerTests(unittest.TestCase):
         missing = MissingIdentity()
         service = WorkerService(self.db, self.plugins, Path(self.tmp.name) / "missing-workers",
                                 DirectProcessLauncher(), missing)
-        for _ in range(2):
-            with self.assertRaises(OperationError): service.add("fake", "stable-worker", "test")
+        with self.assertRaises(OperationError): service.add("fake", "stable-worker", "test")
+        repeated = service.add("fake", "stable-worker", "test")
+        self.assertEqual(repeated["status"], "UNKNOWN")
         self.assertEqual(len(set(missing.ids)), 1)
         service.close()
 
@@ -122,7 +123,9 @@ class PluginWorkerTests(unittest.TestCase):
         self.assertEqual((first["name"], second["name"]), ("fake-1", "fake-2"))
         self.assertEqual(first["status"], "READY")
         self.assertIn("STRUCTURED_OUTPUT", first["capabilities"])
-        with self.assertRaises(ConflictError): self.add("fake-1")
+        repeated = self.add("fake-1")
+        self.assertFalse(repeated["changed"])
+        self.assertEqual(repeated["id"], first["id"])
         disabled = self.workers.disable("fake-1", "test")
         self.assertEqual(disabled["status"], "DISABLED")
         self.assertFalse(self.workers.disable("fake-1", "test")["changed"])

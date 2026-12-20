@@ -24,6 +24,13 @@ M06.5 adds read operations `plugin.list`, `plugin.show`, `worker.list` and
 `worker.disable`. Responses contain descriptor, capability and diagnostic
 metadata but no worker or GitHub secrets.
 
+M09.3 añade la consulta de solo lectura `worker.registration-status`. Recibe la
+misma identidad lógica (plugin, nombre explícito y política) que `worker.add` y
+consulta `worker_registration_operations`; no crea recursos. `worker.add`
+puede devolver `PENDING`, `UNKNOWN`, `FAILED` o un worker confirmado. La
+desconexión del cliente no cancela ni revierte la operación del daemon y una
+respuesta tardía no modifica el resultado durable.
+
 M06.6 adds `worker.login`, `worker.login-status`, `worker.login-cancel`,
 `worker.logout` and `worker.verify`. Authentication is represented by a stable
 operation ID so a Device Code wait does not monopolize the control server. Only

@@ -20,19 +20,28 @@ subfase concreta.
 Se reutiliza `worker_registration_operations`; no se crea una cola nueva.
 
 1. `worker.add` crea o recupera la identidad determinista
-   `worker-add:<nombre-normalizado>` y devuelve su identidad durable.
+   `worker-add:<nombre-normalizado>:<hash-de-solicitud>` y devuelve su identidad
+   durable. El hash incluye plugin/versión, política y configuración.
 2. La CLI aplica una espera específica compatible con los límites internos de
    instalación/provisión/probe, manteniendo `--timeout` como override explícito.
 3. Si pierde comunicación, informa «resultado desconocido; consulte la
    operación», no «alta fallida».
-4. Una consulta por nombre/operación devuelve `RUNNING`, `SUCCEEDED` o `FAILED`
+4. La consulta de solo lectura `worker.registration-status` devuelve
+   `PENDING`, `UNKNOWN`, `SUCCEEDED` o `FAILED`
    y el worker correlacionado, sin secretos.
 5. Repetir el alta consulta la operación existente: `SUCCEEDED` devuelve el
-   mismo worker sin mutación; `RUNNING` no inicia otra; `FAILED` solo reanuda
-   conforme a la fase durable y no reemplaza silenciosamente un worker.
+   mismo worker sin mutación; `PENDING`/`UNKNOWN` no inician otra; `FAILED`
+   informa el fallo confirmado y nunca reintenta ciegamente.
 
-Códigos: 0 solo para éxito confirmado; 5 para fallo confirmado; pérdida de
-comunicación conserva un código no cero y un diagnóstico explícitamente
-ambiguo. M09.3 decidirá si reutiliza 5 con código estructurado o asigna uno ya
-compatible, sin romper los errores actuales. Reinicio marca/interpreta la
-operación según evidencia persistida y reconcilia recursos antes de reanudar.
+Códigos implementados: 0 solo para éxito confirmado; 5 para fallo confirmado;
+6 para operación pendiente o resultado no confirmado; 3 si no pudo contactarse
+al daemon antes de entregar la solicitud. La espera específica es 240 s (dos
+descargas de 60 s, provisión y probe de 30 s, más 60 s de margen); el
+timeout general continúa en 15 s y `--timeout` conserva precedencia. Un reinicio
+marca `RECONCILIATION_REQUIRED` salvo que el worker persistido demuestre que el
+alta ya terminó.
+
+M09.3 no añade esquema ni scheduler: reutiliza la tabla v15. Las fases acotadas
+permiten distinguir duración de negocio de pérdida de conexión. La validación
+offline demuestra que una respuesta tardía a un socket cerrado no revierte el
+resultado durable; la prueba Debian real queda reservada a M09.4.

@@ -208,9 +208,11 @@ class WorkerService:
         self.repository.execute("UPDATE worker_retirement_steps SET status='UNKNOWN',error_category='DAEMON_RESTART',updated_at=? WHERE status='RUNNING'",(now,))
         self.repository.execute("UPDATE worker_retirements SET state='BLOCKED',last_error_category='DAEMON_RESTART',updated_at=? WHERE state='CLEANING'",(now,))
         for row in self.repository.query_all("SELECT id,worker_id FROM worker_registration_operations WHERE status='RUNNING'"):
-            self.repository.execute("UPDATE worker_registration_operations SET status='FAILED',error_category='DAEMON_RESTART',updated_at=? WHERE id=?", (now, row["id"]))
-            if row["worker_id"]:
-                self.repository.execute("UPDATE workers SET status='ERROR',last_error='alta interrumpida; requiere enable',updated_at=? WHERE id=? AND status IN ('INSTALLING','VERIFYING')", (now, row["worker_id"]))
+            worker=self.repository.query_one("SELECT status FROM workers WHERE id=?",(row["worker_id"],)) if row["worker_id"] else None
+            if worker and worker["status"] not in {"INSTALLING","VERIFYING"}:
+                self.repository.execute("UPDATE worker_registration_operations SET phase='COMPLETED',status='SUCCEEDED',error_category=NULL,updated_at=? WHERE id=?",(now,row["id"]))
+            else:
+                self.repository.execute("UPDATE worker_registration_operations SET phase='RECONCILIATION_REQUIRED',error_category='DAEMON_RESTART',updated_at=? WHERE id=?",(now,row["id"]))
         for row in self.repository.query_all("SELECT id FROM provider_executions WHERE state IN ('PENDING','RUNNING')"):
             self.repository.execute("UPDATE provider_executions SET state='FINISHED',outcome='UNKNOWN',error_category='DAEMON_RESTART',updated_at=? WHERE id=?", (now, row["id"]))
         self.repository.execute("UPDATE provider_sessions SET status='UNKNOWN',updated_at=? WHERE status='CREATING'", (now,))
@@ -271,22 +273,30 @@ class WorkerService:
             raise OperationError("un plugin de producción requiere launcher con frontera de seguridad")
         worker_name = name or self._automatic_name(plugin.descriptor.plugin_id)
         if not _NAME.fullmatch(worker_name): raise ValueError("nombre de worker no válido")
-        existing = self.repository.query_one("SELECT id FROM workers WHERE name=? COLLATE NOCASE", (worker_name,))
-        if existing: raise ConflictError(f"worker ya existe: {worker_name}")
+        request = self._registration_request(plugin, worker_name, policy, configuration)
         worker_id, op_id, now = str(uuid.uuid5(uuid.NAMESPACE_URL,
             f"vibecoder-worker:{worker_name.casefold()}")), str(uuid.uuid4()), utc_now()
-        op_key = f"worker-add:{worker_name.casefold()}"
-        previous = self.repository.query_one("SELECT id,status FROM worker_registration_operations WHERE operation_key=?", (op_key,))
+        previous = None
+        with self.repository.transaction():
+            previous = self.repository.query_one(
+                "SELECT * FROM worker_registration_operations WHERE operation_key=?", (request["operation_key"],))
+            if not previous:
+                incompatible = self.repository.query_one(
+                    "SELECT id FROM worker_registration_operations WHERE operation_key LIKE ? ESCAPE '\\' LIMIT 1",
+                    (self._registration_prefix(worker_name) + "%",))
+                existing = self.repository.query_one("SELECT id FROM workers WHERE name=? COLLATE NOCASE", (worker_name,))
+                if incompatible or existing:
+                    raise ConflictError(f"worker ya existe o su alta usa parámetros incompatibles: {worker_name}")
+                self.repository.execute("INSERT INTO worker_registration_operations VALUES(?,NULL,?,'RESERVED','RUNNING',NULL,?,?)", (op_id, request["operation_key"], now, now))
         if previous:
-            if previous["status"] != "FAILED": raise ConflictError(f"alta de worker ya registrada: {worker_name}")
-            op_id = str(previous["id"])
-            self.repository.execute("UPDATE worker_registration_operations SET phase='RESERVED',status='RUNNING',error_category=NULL,updated_at=? WHERE id=?", (now, op_id))
-        else:
-            self.repository.execute("INSERT INTO worker_registration_operations VALUES(?,NULL,?,'RESERVED','RUNNING',NULL,?,?)", (op_id, op_key, now, now))
+            return self._registration_result(previous, plugin, worker_name, policy)
+        phase = "RESERVED"
         try:
             config = dict(configuration or {})
             manager = self.executable_managers.get(plugin.descriptor.plugin_id)
             if manager is not None:
+                phase = "PREPARING_EXECUTABLE"
+                self._registration_phase(op_id, phase)
                 try: executable = manager.detect()
                 except OperationError as detected:
                     if detected.details.get("category") != "EXECUTABLE_MISSING": raise
@@ -297,10 +307,14 @@ class WorkerService:
             elif plugin.requirements.get("managed_manifest_required"):
                 raise OperationError("gestor de instalación del plugin no configurado en el daemon",
                                      details={"category": "INSTALLATION_MANAGER_UNAVAILABLE"})
+            phase = "PROVISIONING_IDENTITY"
+            self._registration_phase(op_id, phase)
             identity = self.provisioner.prepare(worker_id, self.storage_root, self.admin_gid)
             if self.launcher.security_boundary and not identity.security_boundary:
                 raise OperationError("el aprovisionador no garantiza una identidad Unix aislada")
             config.update({"runtime_module": plugin.runtime["module"], "test_only": plugin.test_only})
+            phase = "PERSISTING_WORKER"
+            self._registration_phase(op_id, phase)
             with self.repository.transaction():
                 self.repository.execute("INSERT OR IGNORE INTO plugin_installations VALUES(?,?,?,?,?,?,?,?)",
                     (str(uuid.uuid5(uuid.NAMESPACE_URL, f"plugin:{plugin.descriptor.plugin_id}:{plugin.descriptor.version}")),
@@ -312,17 +326,78 @@ class WorkerService:
                     (worker_id, policy, now))
                 self.repository.execute("INSERT INTO worker_runtime_identities VALUES(?,?,?,?)",
                     (worker_id, identity.unix_user, identity.isolation_kind, now))
-                self.repository.execute("UPDATE worker_registration_operations SET worker_id=?,phase='PROBING',updated_at=? WHERE id=?", (worker_id, now, op_id))
+                self.repository.execute("UPDATE worker_registration_operations SET worker_id=?,phase='PROBING',updated_at=? WHERE id=?", (worker_id, utc_now(), op_id))
+            phase = "PROBING"
             self._transition(worker_id, WorkerStatus.VERIFYING)
             result = self.probe(worker_id, actor)
             self.repository.execute("UPDATE worker_registration_operations SET phase='COMPLETED',status='SUCCEEDED',updated_at=? WHERE id=?", (utc_now(), op_id))
             self._audit(actor, "worker.add", worker_id, "SUCCEEDED", {"plugin": plugin.descriptor.plugin_id, "name": worker_name, "approval_policy": policy})
-            return {**result, "changed": True}
+            operation = self.repository.query_one("SELECT * FROM worker_registration_operations WHERE id=?", (op_id,))
+            return {**result, "changed": True, "registration_operation": self._public_registration(operation)}
         except Exception as exc:
-            self.repository.execute("UPDATE worker_registration_operations SET status='FAILED',error_category=?,updated_at=? WHERE id=?", (type(exc).__name__, utc_now(), op_id))
-            self._audit(actor, "worker.add", worker_id, "FAILED",
-                        {"plugin": plugin.descriptor.plugin_id, "category": type(exc).__name__})
+            uncertain = phase in {"PROVISIONING_IDENTITY", "PERSISTING_WORKER", "PROBING"}
+            status, final_phase = ("RUNNING", "RECONCILIATION_REQUIRED") if uncertain else ("FAILED", phase)
+            self.repository.execute("UPDATE worker_registration_operations SET phase=?,status=?,error_category=?,updated_at=? WHERE id=?",
+                                    (final_phase, status, type(exc).__name__, utc_now(), op_id))
+            self._audit(actor, "worker.add", worker_id, "UNKNOWN" if uncertain else "FAILED",
+                        {"plugin": plugin.descriptor.plugin_id, "category": type(exc).__name__, "phase": phase})
             raise
+
+    @staticmethod
+    def _registration_prefix(worker_name: str) -> str:
+        # Escape LIKE metacharacters because worker names may contain '_'.
+        normalized = worker_name.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"worker-add:{normalized}:"
+
+    def _registration_request(self, plugin: RegisteredPlugin, worker_name: str, policy: str,
+                              configuration: Mapping[str, Any] | None) -> dict[str, str]:
+        payload = {"plugin_id": plugin.descriptor.plugin_id,
+                   "plugin_version": plugin.descriptor.version, "name": worker_name.casefold(),
+                   "approval_policy": policy, "configuration": dict(configuration or {})}
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return {"operation_key": self._registration_prefix(worker_name).replace("\\", "") + digest,
+                "request_hash": digest}
+
+    def _registration_phase(self, operation_id: str, phase: str) -> None:
+        self.repository.execute("UPDATE worker_registration_operations SET phase=?,updated_at=? WHERE id=?",
+                                (phase, utc_now(), operation_id))
+
+    @staticmethod
+    def _public_registration(row: Mapping[str, Any] | None) -> dict[str, Any]:
+        if row is None: raise OperationError("operación de alta no disponible")
+        public_status = ("UNKNOWN" if row["status"] == "RUNNING" and
+                         row["phase"] == "RECONCILIATION_REQUIRED" else
+                         "PENDING" if row["status"] == "RUNNING" else row["status"])
+        return {"id": row["id"], "worker_id": row["worker_id"], "status": public_status,
+                "phase": row["phase"], "error_category": row["error_category"],
+                "created_at": row["created_at"], "updated_at": row["updated_at"]}
+
+    def _registration_result(self, row: Mapping[str, Any], plugin: RegisteredPlugin,
+                             worker_name: str, policy: str) -> dict[str, Any]:
+        operation = self._public_registration(row)
+        if row["status"] == "SUCCEEDED" and row["worker_id"]:
+            worker = self.get(str(row["worker_id"]))
+            if worker["status"] == WorkerStatus.RETIRED.value:
+                raise ConflictError(f"nombre reservado por un worker retirado: {worker_name}")
+            return {**worker, "changed": False, "registration_operation": operation}
+        return {"name": worker_name, "plugin_id": plugin.descriptor.plugin_id,
+                "plugin_version": plugin.descriptor.version, "approval_policy": policy,
+                "status": operation["status"], "changed": False,
+                "registration_operation": operation}
+
+    def registration_status(self, plugin_query: str, name: str,
+                            *, approval_policy: str | None = None,
+                            configuration: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        plugin = self.plugins.resolve(plugin_query)
+        policy = approval_policy or plugin.default_approval_policy
+        if policy not in APPROVAL_POLICIES or policy not in plugin.approval_policies:
+            raise ConflictError("política de aprobación incompatible")
+        if not _NAME.fullmatch(name): raise ValueError("nombre de worker no válido")
+        request = self._registration_request(plugin, name, policy, configuration)
+        row = self.repository.query_one("SELECT * FROM worker_registration_operations WHERE operation_key=?",
+                                        (request["operation_key"],))
+        if not row: raise NotFoundError("operación de alta de worker no encontrada")
+        return self._registration_result(row, plugin, name, policy)
 
     def list(self) -> list[dict[str, Any]]:
         rows = self.repository.query_all("""SELECT w.*,i.unix_user,i.isolation_kind,COALESCE(p.policy,'manual') AS approval_policy,

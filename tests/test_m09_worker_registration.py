@@ -4,10 +4,11 @@ import socket
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from vibecoder.cli import (ControlClient, OperationResultUnconfirmed,
                            WORKER_ADD_TIMEOUT, main)
+from vibecoder.control_protocol import ProtocolTimeout
 from vibecoder.errors import ConflictError, OperationError
 from vibecoder.plugin_registry import PluginRegistry
 from vibecoder.sqlite import SQLiteRepository
@@ -116,6 +117,16 @@ class LostResponseTests(unittest.TestCase):
         with patch.object(ControlClient, "request", autospec=True, side_effect=request):
             self.assertEqual(main(["worker", "add", "fake", "--name", "slow"]), 0)
         self.assertEqual(observed, [("worker.add", WORKER_ADD_TIMEOUT)])
+
+    def test_protocol_timeout_after_submission_is_an_unconfirmed_result(self):
+        connection = MagicMock()
+        with patch("vibecoder.cli.socket.socket", return_value=connection), \
+             patch("vibecoder.cli.receive_frame",
+                   side_effect=ProtocolTimeout("tiempo de espera agotado")):
+            with self.assertRaises(OperationResultUnconfirmed):
+                ControlClient(timeout=0.01).request(
+                    "worker.add", {"plugin": "fake", "name": "slow"})
+        connection.close.assert_called_once_with()
 
     def test_lost_response_is_reconciled_to_confirmed_success(self):
         lost = OperationResultUnconfirmed("worker.add", "request", socket.timeout())

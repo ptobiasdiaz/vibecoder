@@ -16,7 +16,8 @@ from typing import Any, Mapping
 
 from . import __version__
 from .control_protocol import (
-    MAX_MESSAGE_SIZE, PROTOCOL_VERSION, ProtocolError, receive_frame, send_frame,
+    MAX_MESSAGE_SIZE, PROTOCOL_VERSION, ProtocolError, ProtocolTimeout,
+    receive_frame, send_frame,
 )
 from .daemon import DEFAULT_SOCKET
 from .git_local import LocalGitInspector
@@ -69,7 +70,7 @@ class ControlClient:
             raise DaemonPermissionDenied(
                 "acceso denegado al socket; solicite pertenencia a vibecoder-admin "
                 "con: sudo usermod -aG vibecoder-admin \"$USER\" y vuelva a iniciar sesión") from exc
-        except (socket.timeout, EOFError, OSError) as exc:
+        except (socket.timeout, ProtocolTimeout, EOFError, OSError) as exc:
             if submitted and operation == "worker.add":
                 raise OperationResultUnconfirmed(operation, request_id, exc) from exc
             raise DaemonUnavailable(f"daemon no disponible en {self.socket_path}: {exc}") from exc

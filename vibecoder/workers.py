@@ -925,6 +925,13 @@ class WorkerService:
                     worker_id=str(item["id"]), execution_id=execution_id)
             current = self.repository.query_one("SELECT state FROM provider_executions WHERE id=?", (execution_id,))
             if not current or current["state"] != "RUNNING":
+                # Importing a durable handoff may already have finalized this
+                # execution before the synchronous launcher response returns.
+                # Capacity is a projection of active executions, never an
+                # ownership flag of the response path that happened to win.
+                self.repository.execute("UPDATE workers SET active_executions=(SELECT count(*) FROM provider_executions e "
+                    "WHERE e.worker_id=workers.id AND e.state IN ('PENDING','RUNNING')),updated_at=? WHERE id=?",
+                    (utc_now(),item["id"]))
                 return self.repository.query_one("SELECT * FROM provider_executions WHERE id=?", (execution_id,)) or {}
             if result.get("provider_session_reference"):
                 self.repository.execute("UPDATE provider_sessions SET provider_reference=?,updated_at=? WHERE id=?",

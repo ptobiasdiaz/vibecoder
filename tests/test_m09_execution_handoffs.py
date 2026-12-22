@@ -64,12 +64,14 @@ class ExecutionHandoffTests(unittest.TestCase):
         return service,worker
 
     def test_runtime_result_is_imported_before_failed_restore_blocks_execution(self):
-        launcher=HandoffLauncher("FAILED");service,_worker=self.service(launcher)
+        launcher=HandoffLauncher("FAILED");service,worker=self.service(launcher)
         execution=service.execute_agent(agent_id=self.agent.id,project_id="project",purpose="TASK",
             idempotency_key="task:one:attempt:1",instructions="work",workspace_id="workspace",
             history_context={"attempt_id":None,"task_id":"one"})
         self.assertEqual(execution["outcome"],"UNKNOWN")
         self.assertEqual(execution["error_category"],"WORKSPACE_RESTORE_FAILED")
+        self.assertEqual(self.db.query_one("SELECT active_executions FROM workers WHERE id=?",
+            (worker["id"],))["active_executions"],0)
         handoff=self.db.query_one("SELECT * FROM runtime_result_handoffs WHERE execution_id=?",(execution["id"],))
         self.assertEqual(handoff["runtime_outcome"],"SUCCEEDED")
         self.assertEqual(json.loads(handoff["result_json"])["outcome"],"SUCCEEDED")

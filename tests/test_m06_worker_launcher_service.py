@@ -42,6 +42,9 @@ class WorkerLauncherServiceTests(unittest.TestCase):
                          Path("/var/lib/vibecoder/backups/.backup-test/secrets"),
                          Path("/var/lib/vibecoder/workers")):
             with self.assertRaises(ValueError): _maintenance_path(rejected, source=False)
+        workspace=Path("/var/lib/vibecoder/backups/.backup-test/workspaces")
+        self.assertEqual(_maintenance_path(workspace,source=False,component="workspaces"),workspace)
+        with self.assertRaises(ValueError):_maintenance_path(workspace,source=False,component="workers")
 
     def test_deprovision_rejects_unrelated_identity_and_paths_before_destructive_calls(self):
         worker="12345678-1234-1234-1234-123456789abc"

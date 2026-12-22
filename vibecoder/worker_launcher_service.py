@@ -326,12 +326,15 @@ def restore_workspace(path: Path, *, workspace_root: Path = _WORKSPACE_ROOT) -> 
     account=pwd.getpwnam("vibecoder")
     _transfer_workspace(path,account.pw_uid,account.pw_gid,workspace_root=workspace_root)
 
-def _maintenance_path(value: object, *, source: bool) -> Path:
+def _maintenance_path(value: object, *, source: bool, component: str = "workers") -> Path:
+    if component not in {"workers","workspaces"}:raise ValueError("componente de mantenimiento no permitido")
     path=Path(str(value))
     root=Path("/var/lib/vibecoder/backups")
     backup_component=(path.parent.parent==root and
-        (path.parent.name.startswith(".backup-") or path.parent.name.startswith("backup-")) and path.name=="workers")
-    internal_rollback=(source and path.parent==Path("/var/lib/vibecoder/workers") and path.name.startswith(".pre-restore-"))
+        (path.parent.name.startswith(".backup-") or path.parent.name.startswith("backup-")) and
+        path.name==component)
+    internal_rollback=(source and path.name.startswith(".pre-restore-") and
+        path.parent==Path("/var/lib/vibecoder")/component)
     if not backup_component and not internal_rollback:raise ValueError("ruta de mantenimiento fuera del área permitida")
     if path.is_symlink() or (source and not path.is_dir()):raise ValueError("ruta de mantenimiento insegura")
     return path
@@ -355,10 +358,65 @@ def snapshot_workers(destination: Path) -> dict[str, Any]:
             os.chown(item,daemon.pw_uid,daemon.pw_gid);os.chmod(item,0o600)
     return {"snapshotted":True}
 
+
+def _copy_workspace_storage(source: Path, destination: Path) -> None:
+    """Copy managed workspaces as opaque trees without following symlinks."""
+    if source.is_symlink() or not source.is_dir() or destination.exists() or destination.is_symlink():
+        raise ValueError("storage de workspaces inseguro")
+    root_device=source.stat().st_dev
+    def copy_regular(src: str, dst: str, *, follow_symlinks: bool = True) -> str:
+        info=os.lstat(src)
+        if not stat.S_ISREG(info.st_mode) or info.st_dev!=root_device or info.st_nlink!=1:
+            raise ValueError("entrada de workspace no permitida")
+        return shutil.copy2(src,dst,follow_symlinks=False)
+    shutil.copytree(source,destination,symlinks=True,copy_function=copy_regular)
+
+
+def snapshot_workspaces(destination: Path) -> dict[str, Any]:
+    source=Path("/var/lib/vibecoder/workspaces")
+    _copy_workspace_storage(source,destination)
+    daemon=pwd.getpwnam("vibecoder")
+    descriptor=os.open(destination,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:_transfer_workspace_directory(descriptor,daemon.pw_uid,daemon.pw_gid,destination.stat().st_dev)
+    finally:os.close(descriptor)
+    return {"snapshotted":True}
+
+
+def restore_workspaces(source: Path) -> dict[str, Any]:
+    destination=Path("/var/lib/vibecoder/workspaces")
+    staged=destination/(".restore-"+os.urandom(6).hex())
+    try:_copy_workspace_storage(source,staged)
+    except Exception:
+        shutil.rmtree(staged,ignore_errors=True);raise
+    daemon=pwd.getpwnam("vibecoder")
+    descriptor=os.open(staged,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:_transfer_workspace_directory(descriptor,daemon.pw_uid,daemon.pw_gid,staged.stat().st_dev)
+    finally:os.close(descriptor)
+    old=destination/(".pre-restore-"+os.urandom(6).hex());old.mkdir(mode=0o700)
+    moved=[]
+    try:
+        for current in destination.iterdir():
+            if current in {staged,old} or current.name.startswith((".restore-",".pre-restore-")):continue
+            if current.is_symlink() or not current.is_dir():raise ValueError("workspace gestionado no válido")
+            os.replace(current,old/current.name);moved.append(current.name)
+        for workspace in list(staged.iterdir()):os.replace(workspace,destination/workspace.name)
+        staged.rmdir()
+    except Exception:
+        for current in list(destination.iterdir()):
+            if current in {staged,old} or current.name.startswith((".restore-",".pre-restore-")):continue
+            if current.is_dir() and not current.is_symlink():shutil.rmtree(current)
+        for name in moved:
+            previous=old/name
+            if previous.exists():os.replace(previous,destination/name)
+        shutil.rmtree(staged,ignore_errors=True);raise
+    return {"restored":True,"previous":str(old)}
+
 def restore_workers(source: Path) -> dict[str, Any]:
     destination=Path("/var/lib/vibecoder/workers")
     staged=destination/(".restore-"+os.urandom(6).hex())
-    shutil.copytree(source,staged,symlinks=False,copy_function=shutil.copy2)
+    try:shutil.copytree(source,staged,symlinks=False,copy_function=shutil.copy2)
+    except Exception:
+        shutil.rmtree(staged,ignore_errors=True);raise
     for worker in staged.iterdir():
         if not worker.is_dir() or not _WORKER_ID.fullmatch(worker.name):raise ValueError("worker restaurado no válido")
         account=pwd.getpwnam("vibecoder-w-"+worker.name.replace("-","")[:12])
@@ -411,6 +469,10 @@ def _handle(connection: socket.socket, launcher: SystemdWorkerLauncher, allowed_
                 result=snapshot_workers(_maintenance_path(value["arguments"]["destination"],source=False))
             elif value.get("operation")=="restore_workers" and set(value.get("arguments",{}))=={"source"}:
                 result=restore_workers(_maintenance_path(value["arguments"]["source"],source=True))
+            elif value.get("operation")=="snapshot_workspaces" and set(value.get("arguments",{}))=={"destination"}:
+                result=snapshot_workspaces(_maintenance_path(value["arguments"]["destination"],source=False,component="workspaces"))
+            elif value.get("operation")=="restore_workspaces" and set(value.get("arguments",{}))=={"source"}:
+                result=restore_workspaces(_maintenance_path(value["arguments"]["source"],source=True,component="workspaces"))
             elif value.get("operation")=="list_handoffs" and value.get("arguments")=={}:
                 result={"handoffs":list_handoffs()}
             elif value.get("operation")=="ack_handoff" and set(value.get("arguments",{}))=={"handoff_id","content_hash"}:

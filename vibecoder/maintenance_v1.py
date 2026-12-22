@@ -70,12 +70,15 @@ class MaintenanceService:
                 source=self.state_root/name
                 if source.exists():
                     if name=="workers" and self.privileged_helper:self.privileged_helper.snapshot_workers(stage/name)
+                    elif name=="workspaces" and self.privileged_helper:self.privileged_helper.snapshot_workspaces(stage/name)
                     else:self._copy_tree(source,stage/name)
                     components[name]=name
-            files=[]
-            for path in sorted(x for x in stage.rglob("*") if x.is_file()):
-                rel=path.relative_to(stage).as_posix();files.append({"path":rel,"size":path.stat().st_size,"sha256":self._digest(path)})
-            manifest={"format_version":self.FORMAT_VERSION,"product_line":PRODUCT_LINE,"schema_version":SCHEMA_VERSION,"backup_id":bid,"created_at":utc_now(),"components":components,"files":files,"contains_secrets":"secrets" in components,"consistency":"QUIESCENT"}
+            files=[];links=[]
+            for path in sorted(stage.rglob("*")):
+                rel=path.relative_to(stage).as_posix()
+                if path.is_symlink():links.append({"path":rel,"target":os.readlink(path)})
+                elif path.is_file():files.append({"path":rel,"size":path.stat().st_size,"sha256":self._digest(path)})
+            manifest={"format_version":self.FORMAT_VERSION,"product_line":PRODUCT_LINE,"schema_version":SCHEMA_VERSION,"backup_id":bid,"created_at":utc_now(),"components":components,"files":files,"links":links,"contains_secrets":"secrets" in components,"consistency":"QUIESCENT"}
             (stage/"manifest.json").write_text(json.dumps(manifest,indent=2,sort_keys=True),encoding="utf-8");os.chmod(stage/"manifest.json",0o600)
             self._verify_path(stage);os.replace(stage,final);self._journal_update(journal,"PUBLISHED","SUCCEEDED",{"backup_id":bid});self._audit(actor,"backup.create",bid)
             return {"id":bid,"path":str(final),"created_at":manifest["created_at"],"contains_secrets":manifest["contains_secrets"]}
@@ -119,6 +122,9 @@ class MaintenanceService:
                     if name=="workers" and self.privileged_helper:
                         result=self.privileged_helper.restore_workers(source_path);replaced.append((name,Path(result["previous"])))
                         continue
+                    if name=="workspaces" and self.privileged_helper:
+                        result=self.privileged_helper.restore_workspaces(source_path);replaced.append((name,Path(result["previous"])))
+                        continue
                     destination=self.state_root/name;old=rollback/name
                     if destination.exists():os.replace(destination,old);replaced.append((name,old))
                     self._copy_tree(source_path,destination)
@@ -132,6 +138,7 @@ class MaintenanceService:
                 destination=self.state_root/name
                 try:
                     if name=="workers" and self.privileged_helper:self.privileged_helper.restore_workers(old)
+                    elif name=="workspaces" and self.privileged_helper:self.privileged_helper.restore_workspaces(old)
                     else:
                         if destination.exists():shutil.rmtree(destination)
                         os.replace(old,destination)
@@ -171,6 +178,10 @@ class MaintenanceService:
             rel=Path(str(item["path"]));candidate=path/rel
             if rel.is_absolute() or ".." in rel.parts or candidate.is_symlink() or not candidate.is_file():raise OperationError("ruta insegura en backup")
             if candidate.stat().st_size!=int(item["size"]) or self._digest(candidate)!=item["sha256"]:raise OperationError("checksum de backup incorrecto")
+        for item in manifest.get("links",[]):
+            rel=Path(str(item["path"]));candidate=path/rel
+            if rel.is_absolute() or ".." in rel.parts or not candidate.is_symlink() or os.readlink(candidate)!=item.get("target"):
+                raise OperationError("enlace simbólico del backup incorrecto")
         db=sqlite3.connect(f"file:{path/'vibecoder.db'}?mode=ro",uri=True)
         try:
             if db.execute("PRAGMA integrity_check").fetchone()[0]!="ok":raise OperationError("SQLite de backup corrupto")

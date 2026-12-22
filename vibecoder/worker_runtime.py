@@ -157,8 +157,18 @@ class PrivilegedWorkerLauncherClient:
         payload={"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),"worker_id":"maintenance","operation":"snapshot_workers","arguments":{"destination":str(destination)}}
         return self._exchange(payload)
 
+    def snapshot_workspaces(self, destination: Path) -> dict[str, Any]:
+        payload={"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),"worker_id":"maintenance",
+            "operation":"snapshot_workspaces","arguments":{"destination":str(destination)}}
+        return self._exchange(payload)
+
     def restore_workers(self, source: Path) -> dict[str, Any]:
         payload={"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),"worker_id":"maintenance","operation":"restore_workers","arguments":{"source":str(source)}}
+        return self._exchange(payload)
+
+    def restore_workspaces(self, source: Path) -> dict[str, Any]:
+        payload={"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),"worker_id":"maintenance",
+            "operation":"restore_workspaces","arguments":{"source":str(source)}}
         return self._exchange(payload)
 
     def _exchange(self, payload: Mapping[str, Any]) -> dict[str, Any]:

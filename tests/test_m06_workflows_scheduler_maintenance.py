@@ -663,4 +663,20 @@ class M06WorkflowTests(unittest.TestCase):
         self.assertTrue(helper.called)
         self.assertTrue(service.verify(created["id"])["valid"])
 
+    def test_backup_delegates_mixed_owner_workspaces_to_privileged_helper(self):
+        now="2026-01-01T00:00:00+00:00";self.repo.execute("INSERT INTO operational_pauses VALUES('p3','GLOBAL',NULL,'ALL','test','test',?,NULL)",(now,))
+        workspaces=Path(self.temp.name)/"state"/"workspaces";workspaces.mkdir(parents=True)
+        (workspaces/"unreadable").mkdir(mode=0o700)
+        class Helper:
+            called=False
+            def snapshot_workspaces(inner,destination):
+                inner.called=True;destination.mkdir();(destination/"workspace-evidence").write_text("opaque")
+                (destination/"python3").symlink_to("/usr/bin/python3")
+        helper=Helper();service=MaintenanceService(self.repo,Path(self.temp.name)/"state",privileged_helper=helper)
+        created=service.create_backup("test")
+        self.assertTrue(helper.called)
+        self.assertTrue(service.verify(created["id"])["valid"])
+        manifest=json.loads((Path(created["path"])/"manifest.json").read_text())
+        self.assertEqual(manifest["links"],[{"path":"workspaces/python3","target":"/usr/bin/python3"}])
+
 if __name__ == "__main__": unittest.main()

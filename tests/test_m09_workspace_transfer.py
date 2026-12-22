@@ -1,4 +1,5 @@
 import os
+import shutil
 import stat
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from unittest.mock import patch
 from vibecoder.errors import OperationError
 from vibecoder.worker_launcher_service import (
     WorkspaceTransferError,
+    _copy_workspace_storage,
     _workspace_phase,
     prepare_workspace,
     restore_workspace,
@@ -116,6 +118,29 @@ class WorkspaceTransferTests(unittest.TestCase):
         self.assertEqual(raised.exception.details,
                          {"category":"WORKSPACE_RESTORE_FAILED","reason":"UNSAFE_WORKSPACE_ENTRY"})
         self.assertNotIn("private detail",str(raised.exception))
+
+    def test_workspace_snapshot_preserves_literal_links_without_touching_targets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);source=root/"source";destination=root/"destination";source.mkdir()
+            workspace=source/"workspace";workspace.mkdir();(workspace/"data").write_text("payload")
+            sentinel=root/"sentinel";sentinel.write_text("outside");sentinel.chmod(0o640)
+            (workspace/"python3").symlink_to(sentinel)
+            before=(sentinel.stat().st_ino,stat.S_IMODE(sentinel.stat().st_mode),sentinel.read_bytes())
+            _copy_workspace_storage(source,destination)
+            self.assertTrue((destination/"workspace"/"python3").is_symlink())
+            self.assertEqual(os.readlink(destination/"workspace"/"python3"),str(sentinel))
+            self.assertEqual((destination/"workspace"/"data").read_text(),"payload")
+            self.assertEqual(before,(sentinel.stat().st_ino,stat.S_IMODE(sentinel.stat().st_mode),sentinel.read_bytes()))
+
+    def test_workspace_snapshot_rejects_hardlinks_and_special_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);source=root/"source";destination=root/"destination";source.mkdir()
+            sentinel=root/"sentinel";sentinel.write_text("outside");os.link(sentinel,source/"linked")
+            with self.assertRaises(ValueError):_copy_workspace_storage(source,destination)
+            (source/"linked").unlink()
+            if destination.exists():shutil.rmtree(destination)
+            os.mkfifo(source/"pipe")
+            with self.assertRaises((ValueError,shutil.SpecialFileError)):_copy_workspace_storage(source,destination)
 
 
 if __name__ == "__main__":unittest.main()

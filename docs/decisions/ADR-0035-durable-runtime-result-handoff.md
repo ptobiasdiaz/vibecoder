@@ -1,6 +1,6 @@
 # ADR-0035 — Handoff durable del resultado del runtime
 
-Estado: aceptada para implementación en M09.2.
+Estado: implementada en M09.2 y aceptada de forma integrada en M09.4.
 
 ## Contexto
 

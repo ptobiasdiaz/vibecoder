@@ -21,6 +21,11 @@
   validada en M09.4 con alta real, repetición equivalente, UUID estable y
   retirada ordinaria; las demoras y desconexiones se validaron de forma
   controlada en Debian sin duplicar recursos.
+- **Commits y regresión:** `eeb3c6a` implementa reconciliación; las pruebas
+  `test_m09_worker_registration` cubren timeout, desconexión, repetición,
+  conflicto, reinicio y códigos. M09.4 confirmó alta y retirada reales.
+- **Limitación residual:** la demora natural de aceptación fue 4 segundos; el
+  caso superior a 15 segundos se produjo con demora controlada en Debian.
 
 ## DF02B-02 — Restore incompatible con symlinks de `venv`
 
@@ -45,6 +50,10 @@
   operación repetible. Dos `venv` reales fueron preparados/restaurados en
   Debian sin modificar sus destinos. M09.4 confirmó el mismo comportamiento en
   una ejecución live que creó simultáneamente `.venv` y `.venv-check`.
+- **Commits y regresión:** `5b0964a` implementa el recorrido seguro y
+  repetible; `test_m09_workspace_transfer` cubre venv real, enlaces, Unicode,
+  restore parcial, hardlinks y especiales. AC09-09/11 conservan las
+  limitaciones de carrera privilegiada y mount documentadas en la matriz.
 
 ## DF02B-03 — Fallo post-runtime clasificado como prelaunch
 
@@ -66,6 +75,13 @@
 - **Aceptación:** M09.4 confirmó handoff previo al restore, importación,
   reconocimiento, restauración y consolidación del intento original hasta
   commit, push y PR, sin duplicar ejecución ni inferencia.
+- **Commits y regresión:** `4bee88a` implementa ADR-0035 y SQLite v15;
+  `a654910`, `5f8a448` y `511560f` completan continuación, capacidad e
+  historial descubiertos en aceptación. Las suites de handoff y workflow
+  cubren replay, hash, fencing, reinicio y continuación del intento original.
+- **Limitación residual:** la ejecución live validó el flujo ordinario; las
+  interrupciones se inyectaron offline y en Debian, no durante la inferencia
+  live.
 
 ## Ejecución histórica `issue1-t1`
 

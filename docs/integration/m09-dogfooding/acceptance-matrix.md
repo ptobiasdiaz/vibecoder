@@ -4,6 +4,10 @@ M09.4 completó la campaña integrada. `PASS_LIMITED` identifica evidencia que
 no puede obtenerse sin una carrera privilegiada artificial o información que
 0.0.2-1 nunca persistió; no se convierte esa ausencia en certeza.
 
+Contabilización completa: 16 `PASS`, 11 `PASS_OFFLINE` y 3 `PASS_LIMITED`;
+total 30. El informe inicial de M09.4 agrupó erróneamente 26 escenarios
+satisfactorios en lugar de 27, pero no omitió ninguna fila de la matriz.
+
 | AC | Criterio verificable | Entorno/hito | Estado M09.4 |
 |---|---|---|---|
 | AC09-01 | timeout de alta reproducido y operación posterior confirmada | servidor+VM / M09.3 | PASS: evidencia histórica y demora controlada |
@@ -40,3 +44,23 @@ no puede obtenerse sin una carrera privilegiada artificial o información que
 GitHub real se usó solo para el plan, aprobación humana y tarea de AC09-28. No
 se hizo merge. AC09-29 demuestra la barrera exigida: el workspace histórico se
 conserva, pero sus cambios no sustituyen un resultado semántico inexistente.
+
+### Alcance de las limitaciones
+
+- AC09-09 exige que una sustitución concurrente de archivo o directorio falle
+  de forma segura. Se verificaron raíz por descriptor, `O_NOFOLLOW`, identidad
+  de componentes, operaciones sobre el enlace y centinelas inmutables; no se
+  orquestó una carrera privilegiada live. Riesgo residual: defecto específico
+  del kernel o de una intercalación no reproducida. Impacto estimado bajo y sin
+  ampliación de permisos del worker.
+- AC09-11 exige política explícita para hardlinks, mounts y archivos
+  especiales. Hardlinks externos y FIFO fueron rechazados y los destinos
+  permanecieron intactos; no se creó un mount privilegiado. La implementación
+  rechaza dispositivos y sockets y no cruza sistemas de archivos durante el
+  recorrido ordinario. Riesgo residual: mount concurrente no reproducido;
+  impacto bajo bajo el aislamiento systemd y los permisos existentes.
+
+La aceptación de release no presenta estas comprobaciones como ejecutadas. Son
+limitaciones de evidencia, no relajaciones de la política implementada.
+El propietario aceptó conjuntamente ambos riesgos residuales bajos para la
+release 0.0.2-2 antes de construir el artefacto definitivo y mover el tag.

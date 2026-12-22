@@ -1,3 +1,15 @@
+vibecoder (0.0.2-2) unstable; urgency=medium
+
+  * Support safe repeatable workspace transfer with Python virtualenv symlinks.
+  * Preserve runtime results durably before workspace restoration.
+  * Add execution phase evidence and migrate SQLite schema v14 to v15.
+  * Reconcile worker registration after administrative response timeouts.
+  * Preserve mixed-owner workspaces in official backup and restore.
+  * Resume original attempts from durable handoffs without duplicate inference.
+  * Validate clean install, in-place update and live Issue-to-PR acceptance.
+
+ -- Tobias Diaz <tobias.diaz@uclm.es>  Tue, 22 Dec 2026 18:00:00 +0100
+
 vibecoder (0.0.2-1) unstable; urgency=medium
 
   * Add permanent agents, neutral history and hybrid sessions.

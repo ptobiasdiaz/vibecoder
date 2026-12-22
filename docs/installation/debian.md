@@ -2,18 +2,21 @@
 
 ## Plataforma verificada
 
-La campaña real verificó `vibecoder_0.0.2-1_amd64.deb` en Debian Sid, systemd 262 y Python 3.14. El paquete requiere Python 3.11+, systemd como PID 1, Git, certificados CA y HTTPS. Otras distribuciones y arquitecturas no están validadas para esta release.
+La campaña real verificó `vibecoder_0.0.2-2_amd64.deb` en Debian Sid, systemd
+262 y Python 3.14. El paquete requiere Python 3.11+, systemd como PID 1, Git,
+certificados CA y HTTPS. Otras distribuciones y arquitecturas no están
+validadas para esta release.
 
 ## Instalación limpia y actualizaciones compatibles
 
 0.0.2 no migra SQLite, configuración, identidades ni sesiones de 0.0.1. Antes de retirar una instalación anterior, detenga trabajo, cree un backup histórico y expórtelo cifrado. Instale 0.0.2 sobre un estado limpio.
 
-Una instalación existente de la arquitectura 0.0.2 con esquema v9–v13 sí se
-actualiza hasta v14 sin purga. Siga [actualización y rollback](../operations/upgrade.md),
+Una instalación existente de la arquitectura 0.0.2 con esquema v9–v14 sí se
+actualiza hasta v15 sin purga. Siga [actualización y rollback](../operations/upgrade.md),
 incluido el backup oficial previo.
 
 ```bash
-sudo apt install ./vibecoder_0.0.2-1_amd64.deb
+sudo apt install ./vibecoder_0.0.2-2_amd64.deb
 vibecoder --version
 sudo systemctl status vibecoder.service vibecoder-worker-launcher.service
 sudo vibecoder status
@@ -54,6 +57,7 @@ El paquete crea el usuario `vibecoder`, los grupos `vibecoder`, `vibecoder-admin
 | `/var/lib/vibecoder/workers` | raíz gestionada | recursos privados por UID |
 | `/var/lib/vibecoder/workspaces` | acceso asignado | workspaces operativos |
 | `/var/lib/vibecoder/backups` | `vibecoder`, `0700` | backups sensibles |
+| `/var/lib/vibecoder/runtime-handoffs` | `root`, `0700` | resultados pendientes de importación |
 | `/run/vibecoder/control.sock` | grupo admin, `0660` | CLI administrativa |
 | `/run/vibecoder/worker-launch.sock` | grupo runtime, `0660` | launcher privilegiado |
 
@@ -84,7 +88,7 @@ El PAT se introduce en un prompt oculto y nunca en argv. Cada worker obtiene UID
 
 ```bash
 sudo apt remove vibecoder
-sudo apt install ./vibecoder_0.0.2-1_amd64.deb
+sudo apt install ./vibecoder_0.0.2-2_amd64.deb
 # solo después de conservar lo necesario:
 sudo apt purge vibecoder
 ```
@@ -96,8 +100,8 @@ Nunca purgue una instalación con operaciones activas o `UNKNOWN`.
 La release se construye desde un checkout Git limpio y separado:
 
 ```bash
-VIBECODER_PACKAGE_OUTPUT=/tmp/vibecoder_0.0.2-1_amd64.deb \
+VIBECODER_PACKAGE_OUTPUT=/tmp/vibecoder_0.0.2-2_amd64.deb \
   python3 tools/build_deb.py
-dpkg-deb --info /tmp/vibecoder_0.0.2-1_amd64.deb
-dpkg-deb --contents /tmp/vibecoder_0.0.2-1_amd64.deb
+dpkg-deb --info /tmp/vibecoder_0.0.2-2_amd64.deb
+dpkg-deb --contents /tmp/vibecoder_0.0.2-2_amd64.deb
 ```

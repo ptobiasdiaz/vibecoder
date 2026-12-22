@@ -104,7 +104,7 @@ Debian definitiva `0.0.2-2`. No inicia 0.0.3.
 | M09.2 | Clasificación por fases, handoff durable y recuperación | Completado y aceptado para ejecuciones nuevas; schema v15 |
 | M09.3 | Timeout, consulta e idempotencia del alta de workers | Completado y aceptado en Debian |
 | M09.4 | Aceptación integrada, actualización y recuperación histórica | Completado; servidor actualizado, histórico bloqueado de forma segura por evidencia irreversible ausente |
-| M09.5 | Consolidación definitiva Debian 0.0.2-2 | Pendiente |
+| M09.5 | Consolidación definitiva Debian 0.0.2-2 | Completado; release local sujeta a validación exacta de artefacto y tag |
 
 Las pruebas automatizadas acompañan M09.1–M09.3; M09.4 concentra la campaña
 real. Registro, diseños y AC09 están en `docs/integration/m09-dogfooding/`.

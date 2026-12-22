@@ -13,18 +13,22 @@ Vibecoder es un orquestador persistente para desarrollo multiagente. Convierte c
 - ramas `vibecoder/issue25-p2-t4` y PR `issue25-t4: Descripción`;
 - reintentos, fencing, `UNKNOWN`, ledger e idempotencia conservadora;
 - retirada durable de workers mediante `DRAINING` y `RETIRED`;
-- backup/restore con barreras de recuperación.
+- backup/restore con barreras de recuperación;
+- handoff durable del resultado antes de restaurar workspaces con `venv`.
 
 SQLite es la autoridad operativa. El daemon posee la persistencia y el PAT de GitHub; la CLI solo utiliza el socket administrativo. Los workers no reciben el PAT, no abren SQLite y no comparten usuario Unix, credenciales ni `CODEX_HOME`.
 
 ## Requisitos y compatibilidad
 
-La release es `amd64`, requiere systemd, Python 3.11+, Git y HTTPS. La campaña integral se ejecutó en Debian Sid. No se afirma validación real en otras distribuciones. 0.0.2 requiere una instalación limpia: no migra datos de 0.0.1.
+La revisión Debian es `0.0.2-2`, arquitectura `amd64`, y requiere systemd,
+Python 3.11+, Git y HTTPS. La campaña integral se ejecutó en Debian Sid. No se
+afirma validación real en otras distribuciones. 0.0.2 no migra datos de 0.0.1;
+sí actualiza instalaciones 0.0.2-1 conservando sus datos y migrando v14→v15.
 
 ## Inicio rápido
 
 ```bash
-sudo apt install ./vibecoder_0.0.2-1_amd64.deb
+sudo apt install ./vibecoder_0.0.2-2_amd64.deb
 sudo usermod -aG vibecoder-admin "$USER"
 # cerrar la sesión Linux y volver a entrar
 
@@ -57,11 +61,9 @@ En GitHub, añada `vibecoder:active` a una Issue y converse normalmente. Una fra
 
 ## Estado y limitaciones
 
-0.0.2 estabilizado superó 412 pruebas offline y la campaña integrada M08. La
-aceptación real cubrió planificación, Unicode/Markdown, capacidad y
-notificaciones sin inferencia. Las respuestas perdidas remotas y rate limits se
-validaron mediante adaptadores para no provocar efectos ambiguos o abuso. No
-existe interfaz web, Telegram, merge automático ni transferencia de sesiones o
-credenciales entre workers. Codex 0.167.0 es la versión validada. Cualquier
-operación `UNKNOWN` se bloquea hasta obtener evidencia; nunca se reintenta a
-ciegas.
+0.0.2-2 superó 442 pruebas offline y la campaña integrada M09. La aceptación
+real cubrió virtualenvs, handoff durable, actualización v14→v15, alta de
+workers y una tarea hasta PR. Las respuestas perdidas se validaron mediante
+interrupciones controladas. No existe interfaz web, Telegram, merge automático
+ni transferencia de credenciales entre workers. Cualquier operación `UNKNOWN`
+se bloquea hasta obtener evidencia; nunca se reintenta a ciegas.

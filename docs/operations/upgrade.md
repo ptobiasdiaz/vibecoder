@@ -1,7 +1,7 @@
 # Actualización y rollback de vibecoder 0.0.2
 
-La release Debian definitiva es `0.0.2-1`, mantiene la versión funcional
-`0.0.2` y actualiza esquemas v9–v13 de forma encadenada hasta v14. No purgue la
+La release Debian definitiva es `0.0.2-2`, mantiene la versión funcional
+`0.0.2` y actualiza esquemas v9–v14 de forma encadenada hasta v15. No purgue la
 instalación: proyectos, agentes, historial, tareas, credenciales referenciadas,
 `UNKNOWN`, ledger y barreras deben conservarse.
 
@@ -24,22 +24,22 @@ demuestra terminación efectiva.
 ## Instalación sin purga
 
 ```bash
-sha256sum vibecoder_0.0.2-1_amd64.deb
-dpkg-deb -f vibecoder_0.0.2-1_amd64.deb Version Architecture
-sudo apt install ./vibecoder_0.0.2-1_amd64.deb
+sha256sum vibecoder_0.0.2-2_amd64.deb
+dpkg-deb -f vibecoder_0.0.2-2_amd64.deb Version Architecture
+sudo apt install ./vibecoder_0.0.2-2_amd64.deb
 sudo vibecoder doctor --json
 sudo vibecoder maintenance status --json
 sudo vibecoder workflow status --json
 sudo vibecoder clock status --json
 ```
 
-`doctor` debe informar esquema 14, integridad correcta y cero errores de claves
+`doctor` debe informar esquema 15, integridad correcta y cero errores de claves
 foráneas. Compare las identidades y estados con el inventario previo. La
 migración nunca resuelve automáticamente una incertidumbre.
 
 ## Rollback compatible
 
-Instalar un binario antiguo sobre una base v14 no es un rollback. Se necesita
+Instalar un binario antiguo sobre una base v15 no es un rollback. Se necesita
 el paquete anterior y un backup oficial con esquema compatible. Primero
 verifique y restaure ese backup con el runtime actual; instale después el
 paquete anterior:

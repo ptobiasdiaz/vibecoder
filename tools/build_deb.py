@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-PACKAGE_VERSION=os.environ.get("VIBECODER_PACKAGE_VERSION", "0.0.2-1")
+PACKAGE_VERSION=os.environ.get("VIBECODER_PACKAGE_VERSION", "0.0.2-2")
 OUTPUT=Path(os.environ.get("VIBECODER_PACKAGE_OUTPUT", str(ROOT/"builds"/f"vibecoder_{PACKAGE_VERSION}_amd64.deb")))
 CONTROL=f"""Package: vibecoder
 Version: {PACKAGE_VERSION}

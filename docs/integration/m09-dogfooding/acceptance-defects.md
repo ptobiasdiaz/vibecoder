@@ -7,6 +7,9 @@
 | M09A-03 | capacidad tras importar handoff | el retorno temprano omitía recalcular ejecuciones activas | recálculo durable y regresión de capacidad | `5f8a448` |
 | M09A-04 | historial neutral tras importar handoff | la ruta temprana omitía `history.finish` | finalización idempotente del historial y regresión | `511560f` |
 
+Los cuatro defectos están cerrados. M09.4 validó el paquete que los contiene en
+instalación limpia, actualización v14→v15, backup/restore y ejecución live.
+
 Una petición conversacional de revisión en la Issue #2 produjo
 `DERIVED_OPERATION_INVALID`. El contrato la rechazó sin interpretación,
 revisión ni efectos parciales. La aceptación continuó con una Issue nueva y

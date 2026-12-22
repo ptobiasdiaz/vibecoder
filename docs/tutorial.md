@@ -7,7 +7,7 @@ Este recorrido parte de una instalación limpia y termina con desarrollo multiag
 1. Instale el paquete:
 
    ```bash
-   sudo apt install ./vibecoder_0.0.2-1_amd64.deb
+   sudo apt install ./vibecoder_0.0.2-2_amd64.deb
    sudo usermod -aG vibecoder-admin "$USER"
    ```
 
@@ -66,6 +66,12 @@ La autorización usa el ID numérico resuelto por GitHub. El texto de usuarios n
    ```
 
 Con GitHub online y ambos workers `READY`, el servicio muestra `READY/ONLINE`. Los agentes no tienen afinidad con un worker.
+
+`worker add` espera hasta 240 segundos. Si se pierde la respuesta, código 6
+significa resultado pendiente o no confirmado, no fallo: repita exactamente el
+mismo comando con el mismo `--name`. El daemon consultará la operación durable
+y no creará un segundo worker. Código 0 significa éxito confirmado y 5 fallo
+confirmado.
 
 ## 4. Primera Issue y plan
 

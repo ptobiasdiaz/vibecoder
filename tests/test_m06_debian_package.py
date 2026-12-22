@@ -50,12 +50,12 @@ class DebianPackageTests(unittest.TestCase):
         self.assertIn("-name __pycache__",postrm)
     def test_final_artifact_metadata_and_contents(self):
         with tempfile.TemporaryDirectory() as temporary:
-            artifact=Path(temporary)/"vibecoder_0.0.2-1_amd64.deb"
+            artifact=Path(temporary)/"vibecoder_0.0.2-2_amd64.deb"
             environment={**os.environ,"VIBECODER_PACKAGE_OUTPUT":str(artifact)}
             subprocess.run(("python3",str(ROOT/"tools/build_deb.py")),check=True,env=environment,
                            stdout=subprocess.DEVNULL)
             fields=subprocess.check_output(("dpkg-deb","-f",str(artifact),"Package","Version","Architecture"),text=True).splitlines()
-            self.assertEqual(fields,["Package: vibecoder","Version: 0.0.2-1","Architecture: amd64"])
+            self.assertEqual(fields,["Package: vibecoder","Version: 0.0.2-2","Architecture: amd64"])
             contents=subprocess.check_output(("dpkg-deb","-c",str(artifact)),text=True)
             for path in ("./usr/bin/vibecoder","./usr/bin/vibecoderd","./usr/bin/vibecoder-worker-launcherd","./usr/lib/systemd/system/vibecoder.service","./usr/lib/systemd/system/vibecoder-worker-launcher.service","./usr/share/vibecoder/codex-artifacts.json","./usr/share/man/man1/vibecoder.1.gz","./usr/share/doc/vibecoder/changelog.Debian.gz","./usr/lib/python3/dist-packages/vibecoder/recovery.py","./usr/lib/python3/dist-packages/vibecoder/migrations/0009_schema.sql","./usr/lib/python3/dist-packages/vibecoder/migrations/0010_unknown_recovery.sql","./usr/lib/python3/dist-packages/vibecoder/migrations/0011_scheduler_capacity.sql","./usr/lib/python3/dist-packages/vibecoder/migrations/0012_plan_validation.sql","./usr/lib/python3/dist-packages/vibecoder/migrations/0013_incident_notifications.sql","./usr/lib/python3/dist-packages/vibecoder/migrations/0014_temporal_robustness.sql","./usr/lib/python3/dist-packages/vibecoder/migrations/0015_execution_handoffs.sql"):
                 self.assertIn(path,contents)

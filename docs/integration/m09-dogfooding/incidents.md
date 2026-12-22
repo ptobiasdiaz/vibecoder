@@ -18,7 +18,9 @@
   específico de 240 s y código 6 para resultado pendiente/no confirmado. Una
   desconexión no revierte ni repite el alta; reinicios inciertos conservan
   `RECONCILIATION_REQUIRED`. SQLite permanece en v15. Aceptación Debian real
-  pendiente de M09.4.
+  validada en M09.4 con alta real, repetición equivalente, UUID estable y
+  retirada ordinaria; las demoras y desconexiones se validaron de forma
+  controlada en Debian sin duplicar recursos.
 
 ## DF02B-02 — Restore incompatible con symlinks de `venv`
 
@@ -41,7 +43,8 @@
   raíz/directorios con `O_NOFOLLOW`, symlinks fijados con `O_PATH` y
   `fchownat(AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW)`, tipos permitidos cerrados y
   operación repetible. Dos `venv` reales fueron preparados/restaurados en
-  Debian sin modificar sus destinos. Aceptación integrada pendiente de M09.4.
+  Debian sin modificar sus destinos. M09.4 confirmó el mismo comportamiento en
+  una ejecución live que creó simultáneamente `.venv` y `.venv-check`.
 
 ## DF02B-03 — Fallo post-runtime clasificado como prelaunch
 
@@ -60,8 +63,9 @@
   evidencia de fases y restauración. Un restore fallido bloquea con
   `WORKSPACE_RESTORE_FAILED` sin sustituir el resultado runtime ni convertirlo
   en prelaunch. Import, replay y acuse son idempotentes por identidad/hash.
-- **Aceptación:** regresión offline satisfactoria; actualización Debian y
-  recuperación integrada permanecen reservadas para M09.4.
+- **Aceptación:** M09.4 confirmó handoff previo al restore, importación,
+  reconocimiento, restauración y consolidación del intento original hasta
+  commit, push y PR, sin duplicar ejecución ni inferencia.
 
 ## Ejecución histórica `issue1-t1`
 
@@ -78,4 +82,6 @@ No están disponibles el resultado semántico original, la referencia nativa del
 proveedor ni turnos neutrales correlacionados. Los cambios locales no demuestran
 cumplimiento del contrato. El intento no se declara recuperable; M09.4 volverá
 a inspeccionarlo después de actualizar, sin alterar evidencias ni repetir la
-inferencia salvo decisión administrativa válida bajo ADR-0034.
+inferencia salvo decisión administrativa válida bajo ADR-0034. M09.4 confirmó
+esta limitación después de la actualización: v15 no reclasificó ni fabricó
+evidencia y la CLI siguió bloqueando todas las resoluciones incompatibles.

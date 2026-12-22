@@ -19,6 +19,7 @@ from vibecoder.workflows_v1 import HttpGitHubWorkflowAPI, WorkflowService
 from vibecoder.github_identity import GitHubFailureCategory, GitHubVerificationError
 from vibecoder.errors import (ConflictError, RetryDeferred, ValidationError,
                               WorkerUnavailableError)
+from vibecoder.execution_handoffs import ExecutionHandoffStore, build_handoff
 from vibecoder.hybrid_sessions import AgentBusyError
 
 
@@ -325,6 +326,54 @@ class M06WorkflowTests(unittest.TestCase):
         task=self.repo.query_one("SELECT * FROM tasks");run=self.service.execute_task(task["id"]);self.assertEqual(run["status"],"SUCCEEDED");self.assertEqual(self.repo.query_one("SELECT count(*) n FROM pull_requests")["n"],1)
         self.assertEqual(task["visible_ref"],"issue1-t1");self.assertEqual(task["canonical_branch"],"vibecoder/issue1-p1-t1")
         self.assertEqual(self.api.pull_requests[0]["title"],"issue1-t1: Implement");self.assertIn('"task_ref":"issue1-t1"',self.api.pull_requests[0]["body"]);self.assertIn(f"vibecoder-task-metadata:v1:{task['id']}",self.api.pull_requests[0]["body"])
+
+    def test_durable_result_recovers_original_task_without_second_execution(self):
+        class RecoveringWorkers(Workers):
+            def __init__(inner,repo):super().__init__(repo);inner.executions=0
+            def execute_agent(inner,**kwargs):
+                inner.executions+=1;result=super().execute_agent(**kwargs)
+                attempt_id=kwargs["history_context"]["attempt_id"]
+                session_id=result["session_id"];execution_id=result["id"]
+                lease_id="lease-recovery";now="2026-01-01T00:00:00+00:00"
+                inner.repo.execute("UPDATE provider_executions SET state='RUNNING',outcome=NULL WHERE id=?",(execution_id,))
+                inner.repo.execute("INSERT INTO agent_execution_leases VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (lease_id,kwargs["agent_id"],kwargs["project_id"],1,"token-recovery","TASK",
+                     "task:"+kwargs["history_context"]["task_id"],attempt_id,"worker",execution_id,
+                     "RELEASED",now,now,now,now,"RUNTIME_COMPLETED"))
+                envelope=build_handoff({"execution_id":execution_id,"attempt_id":attempt_id,
+                    "session_id":session_id,"worker_id":"worker","workspace_id":kwargs["workspace_id"],
+                    "lease_id":lease_id,"fencing_generation":1},
+                    {"outcome":"SUCCEEDED","structured_result":{"completed":True}},captured_at=now)
+                ExecutionHandoffStore(inner.repo).import_record(envelope,
+                    {"state":"FAILED","generation":1,"error_category":"WORKSPACE_RESTORE_FAILED"})
+                return inner.repo.query_one("SELECT * FROM provider_executions WHERE id=?",(execution_id,))
+            def retry_workspace_restoration(inner,execution_id):
+                handoff=inner.repo.query_one("SELECT id FROM runtime_result_handoffs WHERE execution_id=?",(execution_id,))
+                return ExecutionHandoffStore(inner.repo).record_restoration(handoff["id"],"SUCCEEDED")
+        self.service.poll("project");issue=self.repo.query_one("SELECT id FROM issue_workflows")
+        plan=self.service.generate_plan(issue["id"]);self.service.approve_plan(issue["id"],plan["canonical_hash"],7,"approval")
+        base=Path(self.temp.name)/"state"/"workspaces"/"project";base.mkdir(parents=True)
+        subprocess.run(("git","init","-b","main",str(base)),check=True,stdout=subprocess.DEVNULL)
+        (base/"README.md").write_text("demo\n");subprocess.run(("git","-C",str(base),"add","README.md"),check=True)
+        subprocess.run(("git","-C",str(base),"-c","user.name=test","-c","user.email=test@example.invalid","commit","-m","initial"),check=True,stdout=subprocess.DEVNULL)
+        sha=subprocess.check_output(("git","-C",str(base),"rev-parse","HEAD"),text=True).strip()
+        self.repo.execute("UPDATE projects SET remote_sha=? WHERE id='project'",(sha,));self.repo.execute("INSERT INTO workspaces VALUES('base','project','PROJECT',?,'main',?,'READY',?,?)",(str(base),sha,"2026-01-01T00:00:00+00:00","2026-01-01T00:00:00+00:00"))
+        workers=RecoveringWorkers(self.repo);self.service.workers=workers;task=self.repo.query_one("SELECT id FROM tasks")
+        first=self.service.execute_task(task["id"]);self.assertEqual(first["status"],"UNKNOWN")
+        now="2026-01-01T00:00:00+00:00"
+        self.repo.execute("INSERT INTO external_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("ambiguous-recovery","GITHUB_PULL_REQUEST","task",task["id"],"ambiguous:key",
+             "f"*64,"UNKNOWN",None,"{}",now,now))
+        with self.assertRaisesRegex(ConflictError,"efectos externos ambiguos"):
+            self.service.execute_task(task["id"])
+        self.assertEqual(workers.executions,1)
+        self.repo.execute("UPDATE external_operations SET status='CANCELLED' WHERE id='ambiguous-recovery'")
+        reconciliation=self.service.reconcile_incomplete_tasks()
+        recovered=self.repo.query_one("SELECT * FROM task_runs WHERE task_id=?",(task["id"],))
+        self.assertEqual((reconciliation["changed"],recovered["status"],workers.executions),(1,"SUCCEEDED",1))
+        self.assertEqual(self.repo.query_one("SELECT count(*) n FROM pull_requests")["n"],1)
+        self.assertEqual(self.repo.query_one(
+            "SELECT count(*) n FROM recovery_barriers WHERE status='ACTIVE'")["n"],0)
 
     def test_poll_does_not_requery_terminal_merged_pull_requests(self):
         self.test_task_creates_commit_and_pull_request_without_giving_pat_to_worker()

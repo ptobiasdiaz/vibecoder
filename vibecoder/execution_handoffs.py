@@ -207,6 +207,34 @@ class ExecutionHandoffStore:
                      json.dumps(envelope["termination"],sort_keys=True),envelope["content_hash"],envelope["captured_at"],now))
                 for sequence,phase in enumerate(("RUNTIME_STARTED","RUNTIME_COMPLETED","RESULT_CAPTURED"),1):
                     self._phase(envelope["execution_id"],sequence,phase,"CONFIRMED",None,envelope["content_hash"],now)
+            if envelope.get("attempt_id"):
+                attempt=self.repository.query_one(
+                    "SELECT operation_kind,operation_id,provider_execution_id,session_id,workspace_id "
+                    "FROM workflow_attempts WHERE id=?",(envelope["attempt_id"],))
+                if attempt:
+                    for field, expected in (("provider_execution_id",envelope["execution_id"]),
+                                            ("session_id",envelope["session_id"]),
+                                            ("workspace_id",envelope.get("workspace_id"))):
+                        if attempt.get(field) not in {None,expected}:
+                            raise ConflictError("handoff incompatible con el intento persistido")
+                    self.repository.execute("""UPDATE workflow_attempts SET provider_execution_id=?,
+                        session_id=COALESCE(session_id,?),workspace_id=COALESCE(workspace_id,?),updated_at=?
+                        WHERE id=?""",(envelope["execution_id"],envelope["session_id"],
+                        envelope.get("workspace_id"),now,envelope["attempt_id"]))
+                    if attempt["operation_kind"]=="TASK":
+                        run=self.repository.query_one(
+                            "SELECT execution_id,session_id,workspace_id FROM task_runs WHERE task_id=?",
+                            (attempt["operation_id"],))
+                        if run:
+                            for field, expected in (("execution_id",envelope["execution_id"]),
+                                                    ("session_id",envelope["session_id"]),
+                                                    ("workspace_id",envelope.get("workspace_id"))):
+                                if run.get(field) not in {None,expected}:
+                                    raise ConflictError("handoff incompatible con el run persistido")
+                            self.repository.execute("""UPDATE task_runs SET execution_id=?,
+                                session_id=COALESCE(session_id,?),workspace_id=COALESCE(workspace_id,?),updated_at=?
+                                WHERE task_id=?""",(envelope["execution_id"],envelope["session_id"],
+                                envelope.get("workspace_id"),now,attempt["operation_id"]))
             self._restoration(envelope,restoration,now)
             restoration_state=str((restoration or {}).get("state") or "PENDING")
             if restoration_state=="SUCCEEDED":
@@ -219,6 +247,27 @@ class ExecutionHandoffStore:
                     error_category=?,updated_at=? WHERE id=? AND state IN ('RUNNING','RECONCILING','FINISHED')""",
                     (str((restoration or {}).get("error_category") or "WORKSPACE_RESTORE_FAILED"),now,envelope["execution_id"]))
         return self.repository.query_one("SELECT * FROM runtime_result_handoffs WHERE id=?",(envelope["id"],)) or {}
+
+    def record_restoration(self, handoff_id: str, state: str,
+                           error_category: str | None = None) -> dict[str, Any]:
+        row=self.repository.query_one("SELECT * FROM runtime_result_handoffs WHERE id=?",(handoff_id,))
+        if not row:raise ValidationError("handoff no encontrado")
+        runtime=json.loads(str(row["result_json"]))
+        envelope={"id":row["id"],"execution_id":row["execution_id"],
+            "workspace_id":row["workspace_id"],"content_hash":row["content_hash"]}
+        now=_now()
+        with self.repository.transaction():
+            self._restoration(envelope,{"state":state,"generation":1,
+                "error_category":error_category},now)
+            if state=="SUCCEEDED":
+                self.repository.execute("""UPDATE provider_executions SET state='FINISHED',outcome=?,
+                    provider_reference=?,error_category=?,result_json=?,updated_at=? WHERE id=?""",
+                    (row["runtime_outcome"],row.get("provider_reference"),runtime.get("error_category"),
+                     json.dumps(runtime.get("structured_result",{}),ensure_ascii=False,sort_keys=True),
+                     now,row["execution_id"]))
+        return self.repository.query_one(
+            "SELECT * FROM workspace_restorations WHERE handoff_id=? ORDER BY generation DESC LIMIT 1",
+            (handoff_id,)) or {}
 
     def acknowledge(self, handoff_id: str, content_hash: str) -> dict[str, Any]:
         now=_now()

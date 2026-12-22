@@ -133,6 +133,12 @@ class PrivilegedWorkerLauncherClient:
             "arguments":{"handoff_id":handoff_id,"content_hash":content_hash}})
         return bool(result.get("acknowledged"))
 
+    def restore_workspace(self, workspace_path: Path) -> dict[str, Any]:
+        return self._exchange({"version":RUNTIME_PROTOCOL_VERSION,
+            "request_id":os.urandom(16).hex(),"worker_id":"handoff",
+            "operation":"restore_workspace",
+            "arguments":{"workspace_path":str(workspace_path)}})
+
     def provision(self, worker_id: str) -> dict[str, Any]:
         payload={"version":RUNTIME_PROTOCOL_VERSION,"request_id":os.urandom(16).hex(),"worker_id":worker_id,"operation":"provision","arguments":{}}
         return self._exchange(payload)

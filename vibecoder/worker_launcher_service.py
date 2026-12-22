@@ -416,6 +416,10 @@ def _handle(connection: socket.socket, launcher: SystemdWorkerLauncher, allowed_
             elif value.get("operation")=="ack_handoff" and set(value.get("arguments",{}))=={"handoff_id","content_hash"}:
                 result={"acknowledged":acknowledge_handoff(str(value["arguments"]["handoff_id"]),
                     str(value["arguments"]["content_hash"]))}
+            elif value.get("operation")=="restore_workspace" and set(value.get("arguments",{}))=={"workspace_path"}:
+                workspace=Path(str(value["arguments"]["workspace_path"]))
+                restore_workspace(workspace)
+                result={"restored":True,"workspace_path":str(workspace)}
             else:
                 spec, request = validate_request(value)
                 handoff_context=dict(value["arguments"].get("handoff_context",{}))

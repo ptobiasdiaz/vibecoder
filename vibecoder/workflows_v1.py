@@ -611,6 +611,9 @@ class WorkflowService:
         blocked=self.repository.query_one("SELECT 1 FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_task_id WHERE d.task_id=? AND t.status NOT IN ('COMPLETED','MERGED')",(task_id,))
         if blocked:raise ConflictError("dependencias de tarea incompletas")
         existing=self.repository.query_one("SELECT * FROM task_runs WHERE task_id=?",(task_id,))
+        if existing and existing["status"] in {"RUNNING","UNKNOWN"}:
+            recovered=self._recoverable_task_result(task,existing)
+            if recovered:return self._consolidate_recovered_task(task,assigned,existing,recovered)
         if existing and existing["status"] in {"SUCCEEDED","UNKNOWN"}:return existing
         project_workspace=self.repository.query_one("SELECT * FROM workspaces WHERE project_id=? AND purpose='PROJECT'",(task["project_id"],))
         if not project_workspace:raise OperationError("workspace base no disponible")
@@ -738,6 +741,91 @@ class WorkflowService:
         self._external_status(pr_op,"SUCCEEDED",str(remote["id"]));prid=str(uuid.uuid4());done=utc_now();self.repository.execute("INSERT INTO pull_requests VALUES(?,?,?,?,?,?,?,?,?,?,?)",(prid,task_id,int(remote["id"]),int(remote["number"]),branch,task["base_branch"],sha,"OPEN",None,done,done));self.repository.execute("UPDATE task_runs SET result_sha=?,status='SUCCEEDED',updated_at=? WHERE id=?",(sha,done,run_id));self.repository.execute("UPDATE workflow_attempts SET result_sha=?,updated_at=? WHERE id=?",(sha,done,attempt["id"]));self.repository.execute("UPDATE tasks SET status='COMPLETED',updated_at=? WHERE id=?",(done,task_id));self._finish_attempt(attempt,"SUCCEEDED",None,None)
         for dependent in self.repository.query_all("SELECT t.id FROM tasks t JOIN task_dependencies d ON d.task_id=t.id WHERE d.depends_on_task_id=? AND t.status='PENDING' AND NOT EXISTS(SELECT 1 FROM task_dependencies x JOIN tasks prerequisite ON prerequisite.id=x.depends_on_task_id WHERE x.task_id=t.id AND prerequisite.status NOT IN ('COMPLETED','MERGED'))",(task_id,)):
             self._schedule(str(task["project_id"]),"EXECUTE_TASK","task",str(dependent["id"]),f"execute-task:{dependent['id']}",20)
+        return self.repository.query_one("SELECT * FROM task_runs WHERE id=?",(run_id,)) or {}
+
+    def _recoverable_task_result(self, task: Mapping[str,Any], run: Mapping[str,Any]) -> dict[str,Any] | None:
+        attempt=self.repository.query_one("""SELECT * FROM workflow_attempts
+            WHERE operation_kind='TASK' AND operation_id=? AND status IN ('RUNNING','UNKNOWN')
+            ORDER BY attempt_number DESC LIMIT 1""",(task["id"],))
+        execution_id=(attempt or {}).get("provider_execution_id") or run.get("execution_id")
+        if not attempt or not execution_id:return None
+        execution=self.repository.query_one("SELECT * FROM provider_executions WHERE id=?",(execution_id,))
+        handoff=self.repository.query_one("SELECT * FROM runtime_result_handoffs WHERE execution_id=?",(execution_id,))
+        if not execution or not handoff or handoff["runtime_outcome"]!="SUCCEEDED":return None
+        if handoff.get("attempt_id")!=attempt["id"] or handoff.get("workspace_id")!=run.get("workspace_id"):
+            raise ConflictError("el handoff no corresponde al intento y workspace originales")
+        termination=json.loads(str(handoff.get("termination_json") or "{}"))
+        if termination.get("state")!="CONFIRMED":raise ConflictError("la terminación del runtime no está confirmada")
+        lease=self.repository.query_one("SELECT * FROM agent_execution_leases WHERE id=?",(handoff.get("lease_id"),))
+        if not lease or lease.get("provider_execution_id")!=execution_id or \
+                int(lease.get("generation") or 0)!=int(handoff.get("fencing_generation") or 0):
+            raise ConflictError("el resultado durable no supera la validación de fencing")
+        newer=self.repository.query_one("SELECT 1 FROM agent_execution_leases WHERE agent_id=? AND generation>? LIMIT 1",
+            (lease["agent_id"],lease["generation"]))
+        if newer:raise ConflictError("existe una generación de fencing posterior")
+        ambiguous=self.repository.query_one(
+            "SELECT 1 FROM external_operations WHERE source_type='task' AND source_id=? AND status='UNKNOWN'",
+            (task["id"],))
+        if ambiguous:raise ConflictError("la tarea conserva efectos externos ambiguos")
+        restoration=self.workers.retry_workspace_restoration(str(execution_id))
+        if restoration.get("state")!="SUCCEEDED":raise ConflictError("la restauración continúa incompleta")
+        workspace=self.repository.query_one("SELECT path FROM workspaces WHERE id=?",(run.get("workspace_id"),))
+        if not workspace:raise ConflictError("workspace del intento no disponible")
+        now=utc_now()
+        with self.repository.transaction():
+            self.repository.execute("UPDATE workflow_attempts SET status='RUNNING',failure_class=NULL,error_category=NULL,updated_at=? WHERE id=?",
+                (now,attempt["id"]))
+            self.repository.execute("UPDATE task_runs SET status='RUNNING',updated_at=? WHERE id=?",(now,run["id"]))
+            self.repository.execute("UPDATE tasks SET status='RUNNING',updated_at=? WHERE id=?",(now,task["id"]))
+            self.repository.execute("UPDATE agent_execution_leases SET status='RELEASED',released_at=COALESCE(released_at,?),release_reason=COALESCE(release_reason,'RUNTIME_HANDOFF_RECOVERED') WHERE id=? AND status IN ('ACTIVE','UNKNOWN')",
+                (now,lease["id"]))
+        return {"attempt":attempt,"execution":execution,"workspace_path":workspace["path"]}
+
+    def _consolidate_recovered_task(self, task: Mapping[str,Any], assigned: Mapping[str,Any],
+                                    run: Mapping[str,Any], recovered: Mapping[str,Any]) -> dict[str,Any]:
+        attempt=recovered["attempt"];run_id=str(run["id"]);task_id=str(task["id"])
+        destination=Path(str(recovered["workspace_path"]));start_sha=str(run["base_sha"])
+        branch=str(run["branch_name"]);token,_=self.identity.credential_for_internal_use()
+        status=self._git(destination,"status","--porcelain=v1","--untracked-files=all").strip()
+        head=self._git(destination,"rev-parse","HEAD").strip()
+        if status:
+            self._git(destination,"add","--all",":/");self._git(destination,"-c","user.name=vibecoder","-c","user.email=vibecoder@localhost","-c","core.hooksPath=/dev/null","commit","--no-gpg-sign","--no-verify","-m",f"feat: {task['logical_id']}")
+            sha=self._git(destination,"rev-parse","HEAD").strip()
+        elif head != start_sha:
+            ancestry=subprocess.run(("git","-C",str(destination),"merge-base","--is-ancestor",start_sha,head),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30,check=False,shell=False,env={"PATH":"/usr/bin:/bin","LANG":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null"})
+            if ancestry.returncode:raise OperationError("el commit recuperado no desciende de la base verificada")
+            sha=head
+        else:raise OperationError("el resultado recuperado no contiene cambios consolidables")
+        if self._plan_revision_is_cancelling(str(task["plan_revision_id"])):
+            return self._finish_cancelled_task(attempt,run_id,task_id,sha)
+        push_op=self._external("GIT_PUSH","task",task_id,f"push:{task_id}:{sha}",sha)
+        remote_branch=self.api_factory().branch_sha(token,str(task["canonical_name"]),branch)
+        if remote_branch is not None:
+            ownership=self.repository.query_one(
+                "SELECT status,remote_reference FROM external_operations WHERE id=?",(push_op,))
+            if remote_branch!=sha or not ownership or ownership.get("status")!="SUCCEEDED" or \
+                    ownership.get("remote_reference")!=sha:
+                self._external_status(push_op,"FAILED");raise ConflictError("la rama canónica ya existe sin propiedad verificable")
+        else:
+            try:self._push(destination,branch,token)
+            except Exception:self._finish_attempt(attempt,"UNKNOWN","AMBIGUOUS","GIT_PUSH_UNKNOWN");self._external_status(push_op,"UNKNOWN");self._barrier(f"push incierto {push_op}");raise
+        self._external_status(push_op,"SUCCEEDED",sha)
+        if self._plan_revision_is_cancelling(str(task["plan_revision_id"])):
+            return self._finish_cancelled_task(attempt,run_id,task_id,sha)
+        dependencies=[str(row["visible_ref"]) for row in self.repository.query_all("SELECT p.visible_ref FROM task_dependencies d JOIN tasks p ON p.id=d.depends_on_task_id WHERE d.task_id=? ORDER BY p.visible_number",(task_id,))]
+        body=pull_request_body(task=task,dependencies=dependencies,attempt=attempt)
+        pr_payload=canonical_json({"title":task["canonical_pr_title"],"head":branch,"base":task["base_branch"],"body":body,"sha":sha})
+        pr_op=self._external("GITHUB_PULL_REQUEST","task",task_id,f"pr:{task_id}",pr_payload)
+        try:
+            remote=self.api_factory().find_pull_request(token,str(task["canonical_name"]),head=branch,base=str(task["base_branch"]))
+            if remote is not None and not has_task_marker(str(remote.get("body") or ""),task_id):raise ConflictError("el PR remoto candidato no demuestra pertenecer a la tarea")
+            if remote is None:remote=self.api_factory().create_pull_request(token,str(task["canonical_name"]),title=str(task["canonical_pr_title"]),head=branch,base=str(task["base_branch"]),body=body)
+        except Exception:self._finish_attempt(attempt,"UNKNOWN","AMBIGUOUS","PULL_REQUEST_UNKNOWN");self._external_status(pr_op,"UNKNOWN");self._barrier(f"creación de PR incierta {pr_op}");raise
+        self._external_status(pr_op,"SUCCEEDED",str(remote["id"]));done=utc_now()
+        self.repository.execute("INSERT INTO pull_requests VALUES(?,?,?,?,?,?,?,?,?,?,?)",(str(uuid.uuid4()),task_id,int(remote["id"]),int(remote["number"]),branch,task["base_branch"],sha,"OPEN",None,done,done))
+        self.repository.execute("UPDATE task_runs SET result_sha=?,status='SUCCEEDED',updated_at=? WHERE id=?",(sha,done,run_id));self.repository.execute("UPDATE workflow_attempts SET result_sha=?,updated_at=? WHERE id=?",(sha,done,attempt["id"]));self.repository.execute("UPDATE tasks SET status='COMPLETED',updated_at=? WHERE id=?",(done,task_id));self._finish_attempt(attempt,"SUCCEEDED",None,None)
+        self.repository.execute("""UPDATE recovery_barriers SET status='CLEARED',cleared_at=?,cleared_by='runtime-handoff-recovery'
+            WHERE status='ACTIVE' AND reason=?""",(done,f"ejecución de tarea incierta {recovered['execution']['id']}"))
         return self.repository.query_one("SELECT * FROM task_runs WHERE id=?",(run_id,)) or {}
 
     def _plan_revision_is_cancelling(self, plan_revision_id: str) -> bool:
@@ -1112,6 +1200,21 @@ class WorkflowService:
     def reconcile_incomplete_tasks(self) -> dict[str, int]:
         """Repair only locally provable task/job terminal-state mismatches."""
         changed=blocked=0
+        recoverable=self.repository.query_all("""SELECT DISTINCT t.id FROM tasks t
+            JOIN task_runs tr ON tr.task_id=t.id
+            JOIN workflow_attempts a ON a.operation_kind='TASK' AND a.operation_id=t.id
+            JOIN runtime_result_handoffs h ON h.execution_id=COALESCE(a.provider_execution_id,tr.execution_id)
+            WHERE t.status IN ('RUNNING','BLOCKED') AND tr.status IN ('RUNNING','UNKNOWN')
+            AND a.status IN ('RUNNING','UNKNOWN') AND h.runtime_outcome='SUCCEEDED'""")
+        for candidate in recoverable:
+            try:
+                result=self.execute_task(str(candidate["id"]))
+                if result.get("status")=="SUCCEEDED":
+                    now=utc_now();self.repository.execute("""UPDATE scheduled_jobs SET state='COMPLETED',updated_at=?
+                        WHERE kind='EXECUTE_TASK' AND source_id=? AND state IN ('RUNNING','FAILED','UNKNOWN')""",
+                        (now,candidate["id"]));changed+=1
+            except Exception:
+                blocked+=1
         rows=self.repository.query_all("SELECT t.id task_id,tr.id run_id,tr.status run_status,w.path,e.outcome,e.id execution_id FROM scheduled_jobs j JOIN tasks t ON t.id=j.source_id JOIN task_runs tr ON tr.task_id=t.id JOIN provider_executions e ON e.id=tr.execution_id JOIN workspaces w ON w.id=tr.workspace_id WHERE j.kind='EXECUTE_TASK' AND j.state='FAILED' AND t.status='RUNNING' AND tr.status='RUNNING' AND e.state='FINISHED'")
         for row in rows:
             now=utc_now();outcome=str(row["outcome"] or "UNKNOWN")

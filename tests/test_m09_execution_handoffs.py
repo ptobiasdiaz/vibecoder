@@ -31,7 +31,7 @@ class Provisioner:
 
 class HandoffLauncher(DirectProcessLauncher):
     def __init__(self,restoration="SUCCEEDED"):
-        self.restoration=restoration;self.acknowledged=[];self.last_envelope=None
+        self.restoration=restoration;self.acknowledged=[];self.last_envelope=None;self.restore_calls=[]
     def invoke(self,spec,request):
         result=super().invoke(spec,request)
         if request.get("operation")!="execute":return result
@@ -42,6 +42,8 @@ class HandoffLauncher(DirectProcessLauncher):
                 "error_category":"WORKSPACE_RESTORE_FAILED" if self.restoration=="FAILED" else None}}
     def acknowledge_handoff(self,handoff_id,content_hash):
         self.acknowledged.append((handoff_id,content_hash));return True
+    def restore_workspace(self,path):
+        self.restore_calls.append(Path(path));return {"restored":True}
 
 
 class ExecutionHandoffTests(unittest.TestCase):
@@ -85,6 +87,12 @@ class ExecutionHandoffTests(unittest.TestCase):
             self.assertEqual(archived.execute("SELECT runtime_outcome FROM runtime_result_handoffs").fetchone()[0],"SUCCEEDED")
             self.assertEqual(archived.execute("SELECT state FROM workspace_restorations").fetchone()[0],"FAILED")
         finally:archived.close()
+        restored=service.retry_workspace_restoration(execution["id"])
+        self.assertEqual(restored["state"],"SUCCEEDED")
+        self.assertEqual(launcher.restore_calls,[self.workspace])
+        self.assertEqual(self.db.query_one(
+            "SELECT outcome FROM provider_executions WHERE id=?",(execution["id"],))["outcome"],
+            "SUCCEEDED")
         service.close()
 
     def test_successful_restore_preserves_runtime_outcome_and_is_idempotent(self):

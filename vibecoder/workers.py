@@ -256,6 +256,28 @@ class WorkerService:
             VALUES(?,?,?,?,?,?,?, ?,?)""",(str(uuid.uuid5(uuid.NAMESPACE_URL,f"{execution_id}:{sequence}:{digest}")),
             execution_id,sequence,phase,state,category,json.dumps({"category":category} if category else {},sort_keys=True),digest,now))
 
+    def retry_workspace_restoration(self, execution_id: str) -> dict[str, Any]:
+        handoff=self.repository.query_one(
+            "SELECT * FROM runtime_result_handoffs WHERE execution_id=?",(execution_id,))
+        if not handoff:raise ConflictError("la ejecución no dispone de resultado durable")
+        restoration=self.repository.query_one(
+            "SELECT * FROM workspace_restorations WHERE handoff_id=? ORDER BY generation DESC LIMIT 1",
+            (handoff["id"],))
+        if restoration and restoration["state"]=="SUCCEEDED":return restoration
+        workspace=self.repository.query_one("SELECT path FROM workspaces WHERE id=?",
+            (handoff.get("workspace_id"),))
+        if not workspace:raise ConflictError("el handoff no dispone de workspace correlacionado")
+        restore=getattr(self.launcher,"restore_workspace",None)
+        if restore is None:raise OperationError("el launcher no permite recuperar la restauración")
+        try:restore(Path(str(workspace["path"])))
+        except Exception as exc:
+            ExecutionHandoffStore(self.repository).record_restoration(
+                str(handoff["id"]),"FAILED","WORKSPACE_RESTORE_FAILED")
+            raise OperationError("la restauración del workspace sigue bloqueada",
+                details={"category":"WORKSPACE_RESTORE_FAILED"}) from exc
+        return ExecutionHandoffStore(self.repository).record_restoration(
+            str(handoff["id"]),"SUCCEEDED",None)
+
     def add(self, plugin_query: str, name: str | None, actor: str,
             *, configuration: Mapping[str, Any] | None = None,
             approval_policy: str | None = None) -> dict[str, Any]:

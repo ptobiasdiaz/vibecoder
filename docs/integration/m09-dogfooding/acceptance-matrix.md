@@ -64,3 +64,10 @@ La aceptación de release no presenta estas comprobaciones como ejecutadas. Son
 limitaciones de evidencia, no relajaciones de la política implementada.
 El propietario aceptó conjuntamente ambos riesgos residuales bajos para la
 release 0.0.2-2 antes de construir el artefacto definitivo y mover el tag.
+
+M09.5 añade una excepción distinta: el camino interno
+`0.0.2-1m09.4.7/v15`→`0.0.2-2/v15` no se ejecutó por un bloqueo del entorno.
+El propietario aceptó expresamente esa ausencia de evidencia por tratarse de
+una revisión no distribuida y existir evidencia independiente de instalación,
+v14→v15, orden Debian y regresión. No se registra como `PASS` ni como prueba
+ejecutada.

@@ -919,6 +919,7 @@ class WorkerService:
             elif category=="WORKSPACE_PREPARE_FAILED":self._record_execution_phase(execution_id,1,"WORKSPACE_PREPARE","FAILED",category)
             else:self._record_execution_phase(execution_id,1,"LAUNCH_REQUESTED","UNKNOWN",str(category))
             result = {}
+        already_finalized=None
         with self.repository.transaction():
             if lease_authorization:
                 AgentLeaseService(self.repository).assert_fence(*lease_authorization,
@@ -932,16 +933,25 @@ class WorkerService:
                 self.repository.execute("UPDATE workers SET active_executions=(SELECT count(*) FROM provider_executions e "
                     "WHERE e.worker_id=workers.id AND e.state IN ('PENDING','RUNNING')),updated_at=? WHERE id=?",
                     (utc_now(),item["id"]))
-                return self.repository.query_one("SELECT * FROM provider_executions WHERE id=?", (execution_id,)) or {}
-            if result.get("provider_session_reference"):
+                already_finalized=self.repository.query_one("SELECT * FROM provider_executions WHERE id=?",(execution_id,)) or {}
+            elif result.get("provider_session_reference"):
                 self.repository.execute("UPDATE provider_sessions SET provider_reference=?,updated_at=? WHERE id=?",
                     (result["provider_session_reference"], utc_now(), session_id))
-            self.repository.execute("UPDATE provider_executions SET state='FINISHED',outcome=?,provider_reference=?,error_category=?,result_json=?,updated_at=? WHERE id=?",
-                (outcome.value, result.get("provider_execution_reference"), category,
-                 json.dumps(result.get("structured_result", {})), utc_now(), execution_id))
-            self.repository.execute("UPDATE workers SET active_executions=(SELECT count(*) FROM provider_executions e "
-                "WHERE e.worker_id=workers.id AND e.state IN ('PENDING','RUNNING')),updated_at=? WHERE id=?",
-                (utc_now(), item["id"]))
+            if already_finalized is None:
+                self.repository.execute("UPDATE provider_executions SET state='FINISHED',outcome=?,provider_reference=?,error_category=?,result_json=?,updated_at=? WHERE id=?",
+                    (outcome.value, result.get("provider_execution_reference"), category,
+                     json.dumps(result.get("structured_result", {})), utc_now(), execution_id))
+                self.repository.execute("UPDATE workers SET active_executions=(SELECT count(*) FROM provider_executions e "
+                    "WHERE e.worker_id=workers.id AND e.state IN ('PENDING','RUNNING')),updated_at=? WHERE id=?",
+                    (utc_now(), item["id"]))
+        if already_finalized is not None:
+            final_outcome=str(already_finalized.get("outcome") or "UNKNOWN")
+            history.finish(str(turn["id"]),final_outcome,
+                capture_status="UNKNOWN" if final_outcome=="UNKNOWN" else "COMPLETE",
+                native_session_ref=result.get("provider_session_reference"),
+                native_turn_ref=result.get("provider_execution_reference"),
+                error={"category":already_finalized.get("error_category")} if already_finalized.get("error_category") else None)
+            return already_finalized
         capture="UNKNOWN" if outcome is ExecutionOutcome.UNKNOWN else "COMPLETE"
         history.finish(str(turn["id"]),outcome.value,capture_status=capture,
             native_session_ref=result.get("provider_session_reference"),

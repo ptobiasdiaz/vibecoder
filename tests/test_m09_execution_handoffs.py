@@ -72,6 +72,9 @@ class ExecutionHandoffTests(unittest.TestCase):
         self.assertEqual(execution["error_category"],"WORKSPACE_RESTORE_FAILED")
         self.assertEqual(self.db.query_one("SELECT active_executions FROM workers WHERE id=?",
             (worker["id"],))["active_executions"],0)
+        turn=self.db.query_one("SELECT outcome,capture_status FROM agent_conversation_turns WHERE execution_id=?",
+            (execution["id"],))
+        self.assertEqual(turn,{"outcome":"UNKNOWN","capture_status":"UNKNOWN"})
         handoff=self.db.query_one("SELECT * FROM runtime_result_handoffs WHERE execution_id=?",(execution["id"],))
         self.assertEqual(handoff["runtime_outcome"],"SUCCEEDED")
         self.assertEqual(json.loads(handoff["result_json"])["outcome"],"SUCCEEDED")
